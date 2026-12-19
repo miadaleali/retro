@@ -1,0 +1,12 @@
+shahsara.com {
+    header /sega-api/health X-Club-Origin {$CLUB_ORIGIN_ID}
+    header /sega-club.apk Cache-Control "no-cache"
+    @club path /sega-api /sega-api/* /sega-ws
+    handle @club {
+        reverse_proxy app:5010
+    }
+    handle {
+        root * /srv/site
+        file_server
+    }
+}

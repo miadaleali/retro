@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+html,body,#game,.ejs_parent,.ejs_game,.ejs_canvas_parent{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+.ejs_menu_bar,.ejs_virtualGamepad_parent,.ejs_virtualGamepad_open,.ejs_virtual_gamepad,.ejs_virtual_gamepad_parent{display:none!important}
+#metrics{position:fixed;top:2px;right:2px;padding:2px 4px;color:#fff;background:#000a;font:11px sans-serif;pointer-events:none}
+#status{position:fixed;inset:auto 0 0;padding:.4em;background:#19141fee;color:#ffdfa8;font:13px sans-serif;text-align:center;pointer-events:none}
+</style>
+<div id="game"></div><output id="metrics" hidden></output><div id="status">در حال بارگیری بازی روی این دستگاه…</div>
+<script>
+(() => {
+'use strict';
+// The fallback player has its own mix. Never change Android's media volume.
+window.setGameVolume = percent => {
+    const gain = Math.max(0, Math.min(1, percent / 100));
+    window.EJS_volume = gain;
+    const player = window.EJS_emulator;
+    if (typeof player?.setVolume === 'function') player.setVolume(gain);
+    else {
+        const master = player?.Module?.AL?.currentCtx?.gain?.gain;
+        if (master) master.value = gain;
+    }
+};
+const host = new URL(document.baseURI).searchParams.get('role') === 'host';
+const solo = host && new URL(document.baseURI).searchParams.get('solo') === '1';
+const gameId = new URL(document.baseURI).searchParams.get('rom');
+let romHash = '';
+const bridge = window.AndroidBridge;
+const status = document.getElementById('status');
+const metrics = document.getElementById('metrics');
+let metricTime = 0, metricFrame = 0, roundTrip = null, lastPing = 0;
+let peerWaitSince = null, peerWaitMs = 0;
+const id = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16)).join('-');
+const defaultLead = 4, maxLead = 18;
+let lead = defaultLead, peerMaxLead = defaultLead;
+// Arrival minus send time has an unknown constant clock offset. Its variation
+// measures jitter on this direction of the relay without synchronizing clocks.
+const arrivalOffsets = [];
+let lastTimedFrame = -1, peerJitterFrames = 0;
+const buttons = [4,5,6,7,1,0,8,3,10,9,11,2];
+const applied = [0,0];
+let gm, peer = '', epoch = 0, phase = 'boot', frame = 0, peerFrame = 0;
+let coreRunning = true;
+let held = 0, pressed = 0, armed = false, previous = 0, warm = 0, lastProgress = 0;
+let snapshot = '', lastSnapshot = -Infinity, restoreTicket = 0, sentUntil = 0;
+const local = new Map(), remote = new Map(), checks = new Map(), peerChecks = new Map();
+
+function notice(message) { status.textContent = message; status.hidden = !message; }
+function setCoreRunning(running) {
+    if (!gm || coreRunning === running) return;
+    gm.toggleMainLoop(running ? 1 : 0);
+    coreRunning = running;
+}
+function send(type, fields = {}) {
+    const identity = type === 'hello' || type === 'start' ? {gameId, romHash, protocol:2} : {};
+    bridge.onLockstepPacket(JSON.stringify({type, id, to:peer, epoch, ...identity, ...fields}));
+}
+function stop(message, notify = true) {
+    phase = 'stopped';
+    metrics.hidden = true;
+    setCoreRunning(false);
+    notice(message);
+    if (notify && peer) send('stop');
+}
+function apply(port, mask) {
+    const changed = mask ^ applied[port];
+    for (let bit = 0; bit < buttons.length; bit++) {
+        if (changed & (1 << bit)) gm.functions.simulateInput(port, buttons[bit], (mask >> bit) & 1);
+    }
+    applied[port] = mask;
+}
+window.setLocalMask = mask => {
+    mask &= 4095;
+    pressed |= mask & ~held;
+    held = mask;
+};
+function base64(bytes) {
+    let binary = '';
+    for (let i=0; i<bytes.length; i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
+    return btoa(binary);
+}
+async function pack(bytes) {
+    if (typeof CompressionStream === 'undefined') return base64(bytes);
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+    return 'GZ:' + base64(new Uint8Array(await new Response(stream).arrayBuffer()));
+}
+async function unpack(data) {
+    const gzip = data.startsWith('GZ:');
+    const bytes = Uint8Array.from(atob(gzip ? data.slice(3) : data), c => c.charCodeAt(0));
+    if (!gzip) return bytes;
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function ramHash() {
+    // The pinned Genesis Plus GX save begins with a 16-byte core header and 64 KiB
+    // of work RAM. RetroArch may wrap that block in its own save container.
+    const bytes = gm.getState();
+    const tag = 'GENPLUS-GX';
+    for (let i=0; i+16+65536<=bytes.length; i++) {
+        if (bytes[i] !== 71) continue;
+        let j=1;
+        while (j<tag.length && bytes[i+j] === tag.charCodeAt(j)) j++;
+        if (j !== tag.length) continue;
+        let hash=2166136261;
+        for (let k=i+16; k<i+16+65536; k++) hash=Math.imul(hash ^ bytes[k],16777619);
+        return hash >>> 0;
+    }
+    throw Error('Unsupported Genesis state');
+}
+function compare(n) {
+    if (!checks.has(n) || !peerChecks.has(n)) return;
+    if (checks.get(n) !== peerChecks.get(n)) {
+        stop('وضعیت دو دستگاه متفاوت شد. از اتاق خارج شوید و دوباره وارد شوید.');
+        return;
+    }
+    if (n > 0) { checks.delete(n); peerChecks.delete(n); }
+}
+async function install(data, number) {
+    const ticket = ++restoreTicket;
+    setCoreRunning(false);
+    phase = 'loading';
+    metrics.hidden = true;
+    armed = false;
+    epoch = number;
+    frame = peerFrame = sentUntil = 0;
+    lead = peerMaxLead = defaultLead;
+    arrivalOffsets.length = 0; lastTimedFrame = -1; peerJitterFrames = 0;
+    held = pressed = 0;
+    local.clear(); remote.clear(); checks.clear(); peerChecks.clear();
+    try {
+        const bytes = await unpack(data);
+        if (ticket !== restoreTicket || phase === 'stopped') return;
+        apply(0,0); apply(1,0);
+        gm.loadState(bytes);
+        // The frontend services the pending load through its emulation loop.
+        warm = 16;
+        phase = 'restore';
+        previous = gm.getFrameNum();
+        setCoreRunning(true);
+    } catch (_) { stop('بارگذاری وضعیت مشترک بازی ممکن نشد.'); }
+}
+async function startEpoch(saved) {
+    if (!host || !peer || !['waiting','playing'].includes(phase)) return;
+    phase = 'packing';
+    setCoreRunning(false);
+    try {
+        snapshot = saved || await pack(gm.getState());
+        const number = epoch + 1;
+        install(snapshot, number);
+        lastSnapshot = performance.now();
+        send('start', {data:snapshot});
+    } catch (_) { stop('آماده‌سازی وضعیت مشترک ممکن نشد.'); }
+}
+window.requestManualSave = async slot => {
+    if (phase === 'solo' || phase === 'playing') bridge.onManualSaveState(slot, await pack(gm.getState()));
+};
+window.loadSaveSlot = async data => {
+    if (phase === 'solo') {
+        try { gm.loadState(await unpack(data)); } catch (_) { notice('بارگذاری بازی ممکن نشد.'); }
+        return;
+    }
+    if (phase !== 'playing') return;
+    if (host) startEpoch(data);
+    else send('load', {data});
+};
+function offer() {
+    // Bound the prediction-free window even if the peer disconnects. Repeat its
+    // unacknowledged samples so reconnect can resume the same numbered frame.
+    while (sentUntil < frame + lead) {
+        local.set(sentUntil++, held | pressed);
+        pressed = 0;
+    }
+    const base = Math.max(0,peerFrame);
+    const masks = [];
+    for (let i=base; i<sentUntil; i++) masks.push(local.get(i));
+    send('input', {at:frame, base, masks, maxLead, sentAt:performance.now()});
+}
+function arm() {
+    if (phase !== 'playing' || armed) return;
+    const localReady = local.has(frame), remoteReady = remote.has(frame);
+    if (localReady && !remoteReady) {
+        if (peerWaitSince === null) peerWaitSince = performance.now();
+    } else if (peerWaitSince !== null) {
+        peerWaitMs += performance.now() - peerWaitSince;
+        peerWaitSince = null;
+    }
+    if (!localReady || !remoteReady) { setCoreRunning(false); return; }
+    const own=local.get(frame), other=remote.get(frame);
+    apply(0,host ? own : other);
+    apply(1,host ? other : own);
+    armed = true;
+    setCoreRunning(true);
+}
+function begin() {
+    if (phase !== 'ready' || !checks.has(0) || !peerChecks.has(0)) return;
+    compare(0);
+    if (phase === 'stopped') return;
+    phase='playing';
+    send('ready',{hash:checks.get(0)});
+    lastProgress=metricTime=performance.now(); metricFrame=0; roundTrip=null;
+    peerWaitSince=null; peerWaitMs=0;
+    notice(''); offer(); arm();
+}
+function afterTick() {
+    const count = gm.getFrameNum();
+    if (!Number.isSafeInteger(count) || count < 0) throw Error('Invalid core frame counter');
+    if (count === previous) return; // callback from a paused frontend
+    if (phase === 'solo') {
+        previous = count;
+        apply(0, held | pressed);
+        pressed = 0;
+        return;
+    }
+    if (phase === 'boot') {
+        // A display callback may observe several warm-up frames at once.
+        // Only synchronized frames (after the shared load) require exact steps.
+        warm -= Math.max(0,count - previous);
+        previous = count;
+        if (warm > 0) return;
+        setCoreRunning(false); phase='waiting';
+        notice('منتظر هم‌بازی؛ نسخهٔ هر دو گوشی باید از اجرای محلی پشتیبانی کند.');
+        send('hello'); return;
+    }
+    if (count !== previous + 1) { stop('هسته بیش از یک فریم جلو رفت. بازی متوقف شد.'); return; }
+    previous=count;
+    if (phase === 'restore') {
+        if (--warm > 0) return;
+        setCoreRunning(false); phase='ready';
+        checks.set(0,ramHash());
+        send('ready',{hash:checks.get(0)}); begin(); return;
+    }
+    if (phase !== 'playing' || !armed) {
+        if (phase !== 'stopped') stop('کنترل فریم روی این دستگاه تأیید نشد.');
+        return;
+    }
+    armed=false;
+    remote.delete(frame);
+    frame++;
+    lastProgress = performance.now();
+    if (!status.hidden) notice('');
+    for (const n of local.keys()) { if (n < Math.min(frame,peerFrame)) local.delete(n); }
+    if (frame % 120 === 0) {
+        const hash=ramHash();
+        checks.set(frame,hash); send('check',{at:frame,hash}); compare(frame);
+        if (phase === 'stopped') return;
+        // A dropped diagnostic packet should not accumulate data on reconnect.
+        for (const n of checks.keys()) if (n && n < frame-240) checks.delete(n);
+        for (const n of peerChecks.keys()) if (n && n < frame-240) peerChecks.delete(n);
+    }
+    if (frame % 2 === 0) offer();
+    arm();
+}
+
+// Some cores/WebViews do not dispatch a postMainLoop assigned after startup.
+// Both observers read the same core counter. A display refresh by itself never
+// consumes a pad sample or counts as an emulated frame.
+function observeCore(module) {
+    let unchangedMs = 0, lastDisplay = performance.now(), lastCount = previous, lastPhase = phase;
+    function observe() {
+        if (phase === 'stopped') return;
+        try { afterTick(); }
+        catch (error) {
+            console.error('Sega frame observer', phase, previous, error);
+            stop('خواندن شمارهٔ فریم یا وضعیت هسته ممکن نشد.');
+        }
+    }
+    const original = module.postMainLoop;
+    module.postMainLoop = function(...args) {
+        if (original) original.apply(this,args);
+        observe();
+    };
+    function onDisplay() {
+        observe();
+        if (phase === 'stopped') return;
+        const now = performance.now();
+        if ((phase === 'boot' || phase === 'restore') && !document.hidden &&
+            phase === lastPhase && previous === lastCount) {
+            // Exclude long gaps when Android has suspended this WebView.
+            unchangedMs += Math.min(250,now - lastDisplay);
+            if (unchangedMs >= 15000) {
+                stop(phase === 'boot' ? 'شمارندهٔ فریم بازی ۱۵ ثانیه متوقف ماند.' :
+                    'شمارندهٔ فریم پس از بارگذاری وضعیت مشترک متوقف ماند.');
+                return;
+            }
+        } else unchangedMs = 0;
+        lastDisplay = now;
+        lastCount = previous;
+        lastPhase = phase;
+        requestAnimationFrame(onDisplay);
+    }
+    requestAnimationFrame(onDisplay);
+}
+window.receiveLockstep = p => {
+    if (solo || !gm || phase === 'boot' || phase === 'stopped' || !p || typeof p.id !== 'string' ||
+        p.id.length > 32 || (p.to && p.to !== id)) return;
+    if (peer && p.id !== peer) {
+        if (p.type === 'hello' && !p.to) stop('بازیکن دیگر بازی را دوباره باز کرد؛ هر دو دوباره وارد اتاق شوید.');
+        return;
+    }
+    if ((p.type === 'hello' || p.type === 'start') &&
+        (p.protocol !== 2 || p.gameId !== gameId || p.romHash !== romHash)) {
+        stop('نسخهٔ بازی دو گوشی یکسان نیست. هر دو بازیکن برنامه را به‌روز کنند.');
+        return;
+    }
+    if (p.type === 'hello') {
+        peer=p.id;
+        if (phase === 'waiting' && host) { startEpoch(); return; }
+        if (phase === 'waiting') { send('hello'); return; }
+        if (host && snapshot && p.epoch < epoch && performance.now()-lastSnapshot > 1200) {
+            lastSnapshot=performance.now(); send('start',{data:snapshot});
+        }
+        return;
+    }
+    if (p.type === 'start' && !host && p.to === id && Number.isSafeInteger(p.epoch) &&
+        p.epoch > epoch && typeof p.data === 'string') {
+        peer=p.id; install(p.data,p.epoch); return;
+    }
+    if (p.id !== peer || p.to !== id || p.epoch !== epoch) return;
+    if (p.type === 'stop') { stop('بازی روی دستگاه دیگر متوقف شد. دوباره وارد اتاق شوید.',false); return; }
+    if (p.type === 'ping') {
+        if (Number.isInteger(p.jitterFrames) && p.jitterFrames >= 0 && p.jitterFrames <= maxLead) {
+            peerJitterFrames = p.jitterFrames;
+        }
+        send('pong',{stamp:p.stamp}); return;
+    }
+    if (p.type === 'pong' && p.stamp === lastPing) {
+        roundTrip = Math.round(performance.now()-lastPing);
+        // Keep enough committed input for one-way delivery plus a packet interval
+        // and a little jitter. Already published masks are never resampled.
+        const target = Math.ceil(roundTrip*60/2000) + 3 + peerJitterFrames;
+        lead = Math.min(peerMaxLead, Math.max(defaultLead, target, lead-1));
+        return;
+    }
+    if (p.type === 'load' && host && typeof p.data === 'string') { startEpoch(p.data); return; }
+    if (p.type === 'ready') {
+        peerChecks.set(0,p.hash);
+        if (phase === 'playing') { send('input',{at:frame,base:0,masks:[],initial:checks.get(0)}); return; }
+        begin(); return;
+    }
+    if (p.type === 'check' && Number.isSafeInteger(p.at) && Math.abs(p.at-frame)<=240) {
+        peerChecks.set(p.at,p.hash); compare(p.at); return;
+    }
+    if (p.type !== 'input' || !Array.isArray(p.masks) || p.masks.length > 3*maxLead ||
+        !Number.isSafeInteger(p.at) || !Number.isSafeInteger(p.base) || p.base < 0 ||
+        p.at < 0 || p.at > sentUntil || p.base > frame+maxLead) return;
+    if (phase === 'ready' && Number.isInteger(p.initial)) { peerChecks.set(0,p.initial); begin(); }
+    if (phase !== 'playing') return;
+    if (p.maxLead === maxLead) peerMaxLead = maxLead;
+    if (p.at > lastTimedFrame && Number.isFinite(p.sentAt) && p.masks.length) {
+        const now = performance.now();
+        arrivalOffsets.push({time:now, offset:now - p.sentAt});
+        lastTimedFrame = p.at;
+    }
+    peerFrame=Math.max(peerFrame,p.at);
+    p.masks.forEach((mask,i) => {
+        const n=p.base+i;
+        if (n >= frame && n < frame+2*maxLead && Number.isInteger(mask) && mask>=0 && mask<=4095) {
+            if (remote.has(n) && remote.get(n) !== mask) {
+                stop('ورودی متناقض برای یک فریم دریافت شد.');
+            } else remote.set(n,mask);
+        }
+    });
+    arm();
+};
+setInterval(() => {
+    if (phase === 'waiting') send('hello');
+    if (phase === 'ready') {
+        send('ready',{hash:checks.get(0)});
+        if (host && !peerChecks.has(0) && snapshot && performance.now()-lastSnapshot > 2400) {
+            lastSnapshot=performance.now(); send('start',{data:snapshot});
+        }
+    }
+    if (phase === 'playing') {
+        offer();
+        const now=performance.now();
+        if (now-metricTime >= 1000) {
+            const elapsed = now - metricTime;
+            const fps = Math.round((frame-metricFrame)*1000/elapsed);
+            if (peerWaitSince !== null) {
+                peerWaitMs += now - peerWaitSince;
+                peerWaitSince = now;
+            }
+            const waitPercent = Math.round(100 * peerWaitMs / elapsed);
+            peerWaitMs = 0;
+            metrics.textContent='فریم/ثانیه '+fps+'  •  رفت‌وبرگشت '+(roundTrip ?? '…')+' ms  •  انتظار ورودی حریف '+waitPercent+'٪';
+            metrics.hidden=false;
+            metricTime=lastPing=now; metricFrame=frame;
+            while (arrivalOffsets.length && arrivalOffsets[0].time < now - 4000) arrivalOffsets.shift();
+            let jitterFrames = 0;
+            if (arrivalOffsets.length >= 4) {
+                const offsets = arrivalOffsets.map(sample=>sample.offset).sort((a,b)=>a-b);
+                // Ignore isolated outliers. Repeated bursts warrant more queued
+                // input on the sender; the existing lead cap bounds button delay.
+                const spread = offsets[Math.floor((offsets.length-1)*0.95)] - offsets[0];
+                jitterFrames = Math.min(maxLead, Math.round(spread * 60 / 1000));
+            }
+            send('ping',{stamp:lastPing, jitterFrames});
+        }
+        if (peerWaitSince !== null && now-lastProgress > 800) notice('منتظر ورودی بازیکن دیگر…');
+    }
+},350);
+async function boot() {
+    if (!/^[a-z0-9_-]+$/i.test(gameId || '')) throw Error('Game identifier');
+    const response=await fetch('/sega-api/roms/'+encodeURIComponent(gameId)+'.md');
+    if (!response.ok) throw Error('ROM');
+    const bytes=await response.arrayBuffer();
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+    romHash=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
+    window.EJS_player='#game';
+    window.EJS_core='genesis_plus_gx';
+    window.EJS_gameUrl=new File([bytes],gameId+'.md');
+    window.EJS_gameName=gameId;
+    window.EJS_controlScheme='segaCD';
+    window.EJS_pathtodata='https://cdn.emulatorjs.org/4.2.3/data/';
+    window.EJS_startOnLoaded=true;
+    window.EJS_disableDatabases=true;
+    window.EJS_disableLocalStorage=true;
+    window.EJS_threads=false;
+    window.EJS_forceLegacyCores=true;
+    window.EJS_onGameStart=() => {
+        gm=EJS_emulator.gameManager;
+        window.setGameVolume((window.EJS_volume ?? .8) * 100);
+        // The native controls feed the frame scheduler. WebView input handlers
+        // must never modify one core outside its numbered pair of pad samples.
+        gm.simulateInput=()=>{};
+        previous=gm.getFrameNum(); warm=120;
+        if (solo) { phase = 'solo'; notice(''); }
+        observeCore(EJS_emulator.Module);
+    };
+    const loader=document.createElement('script');
+    loader.src=window.EJS_pathtodata+'loader.js';
+    loader.onerror=()=>stop('دریافت شبیه‌ساز ممکن نشد.');
+    document.body.appendChild(loader);
+}
+boot().catch(()=>stop('دریافت یا بررسی فایل بازی ممکن نشد.'));
+})();
+</script></html>

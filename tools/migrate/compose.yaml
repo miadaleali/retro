@@ -1,0 +1,44 @@
+services:
+  mongo:
+    image: mongo:${MONGO_VERSION:?}
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: restore
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/root-password
+    volumes:
+      - database:/data/db
+      - ./private/root-password:/run/root-password:ro
+      - ./private/restore.yml:/run/restore.yml:ro
+      - ./private/init.js:/docker-entrypoint-initdb.d/init.js:ro
+    networks: [database]
+  app:
+    build: ./app
+    restart: unless-stopped
+    volumes:
+      - ./private/runtime:/run/club:ro
+      - ./runtime.cjs:/app/runtime.cjs:ro
+      - ./roms:/app/roms:ro
+      - ./public:/app/public:ro
+    networks: [database, web]
+  edge:
+    image: caddy:2
+    environment:
+      CLUB_ORIGIN_ID: ${CLUB_ORIGIN_ID:?}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv/site:ro
+      - tls:/data
+      - caddy_config:/config
+    networks: [web]
+networks:
+  database:
+    internal: true
+  web: {}
+volumes:
+  database: {}
+  tls: {}
+  caddy_config: {}

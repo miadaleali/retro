@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+*{box-sizing:border-box}html,body,#game,#screen{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+#screen{object-fit:contain;display:none}#status{position:fixed;inset:0;display:grid;place-items:center;color:#ffdfa8;background:#19141f;font:14px sans-serif;text-align:center;pointer-events:none}
+.ejs_parent,.ejs_game,.ejs_canvas_parent{width:100%!important;height:100%!important}
+.ejs_virtualGamepad_parent,.ejs_virtualGamepad_open,.ejs_virtual_gamepad,.ejs_virtual_gamepad_parent,.ejs_menu_bar,.ejs_context_menu{display:none!important}
+</style>
+<div id="game"></div><canvas id="screen"></canvas><div id="status">در حال بارگذاری بازی…</div>
+<script>
+(() => {
+'use strict';
+const bridge = window.AndroidBridge;
+const params = new URL(document.baseURI).searchParams;
+const isHost = params.get('role') === 'host';
+const statusBox = document.getElementById('status');
+const screen = document.getElementById('screen');
+const inputIds = [4,5,6,7,1,0,8,3,10,9,11,2];
+const wanted = [0,0], applied = [0,0];
+let ready = false;
+let lastGuestInput = 0;
+
+function setPad(port, mask) {
+    if (!isHost || (port !== 1 && port !== 2)) return;
+    if (port === 2) lastGuestInput = performance.now();
+    const index = port - 1;
+    wanted[index] = mask & 4095;
+    if (!ready) return;
+    const diff = wanted[index] ^ applied[index];
+    if (!diff) return;
+    const manager = EJS_emulator.gameManager;
+    const controls = manager.functions?.simulateInput ? manager.functions : manager;
+    inputIds.forEach((id, bit) => {
+        if (diff & (1 << bit)) controls.simulateInput(index,id,(wanted[index] >> bit) & 1);
+    });
+    applied[index] = wanted[index];
+}
+window.setPlayerMask = setPad;
+
+function encode(bytes) {
+    let binary = '';
+    for (let i=0; i<bytes.length; i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
+    return btoa(binary);
+}
+function decode(b64) { return Uint8Array.from(atob(b64), c => c.charCodeAt(0)); }
+
+window.requestManualSave = async function(slot, forGuest = false) {
+    if (!ready || !isHost) return;
+    const raw = new Uint8Array(EJS_emulator.gameManager.getState());
+    if (!raw.length) return;
+    let data;
+    if (typeof CompressionStream === 'function') {
+        const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+        data = 'GZ:' + encode(new Uint8Array(await new Response(stream).arrayBuffer()));
+    } else data = encode(raw);
+    if (forGuest) bridge.onGuestSaveState(slot,data);
+    else bridge.onManualSaveState(slot,data);
+};
+let loadNumber = 0;
+window.loadSaveSlot = async function(data) {
+    if (!ready || !isHost) return;
+    const n = ++loadNumber;
+    let bytes;
+    if (data.startsWith('GZ:')) {
+        const stream = new Blob([decode(data.slice(3))]).stream().pipeThrough(new DecompressionStream('gzip'));
+        bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else bytes = decode(data);
+    if (n === loadNumber) EJS_emulator.gameManager.loadState(bytes);
+};
+
+// Acknowledge actual presentation. Allow the link to carry a round trip's
+// worth of pictures, but reduce the encoding cost when its queue grows.
+const profiles = [
+    {fps:60, width:352, quality:.76},
+    {fps:45, width:288, quality:.65},
+    {fps:30, width:256, quality:.58},
+    {fps:24, width:208, quality:.50}
+];
+const outstanding = [];
+let profile = 0, baselineRtt = null, lastPressure = -Infinity, lastChange = 0;
+let lastCapture = -Infinity, nextCapture = 0, lastSequence = 0;
+
+function reduceLoad(now) {
+    lastPressure = now;
+    if (now-lastChange < 450 || profile === profiles.length-1) return;
+    profile++;
+    lastChange = now;
+}
+window.framePresented = function(seq) {
+    const index = outstanding.findIndex(frame => frame.seq === seq);
+    if (index < 0) return;
+    const now = performance.now();
+    const rtt = now - outstanding[index].sent;
+    outstanding.splice(0,index+1);
+    // Let the baseline follow a permanent route change slowly.
+    baselineRtt = baselineRtt === null ? rtt : Math.min(rtt, baselineRtt + .25);
+    if (rtt > baselineRtt + 75) reduceLoad(now);
+    else if (profile > 0 && now-Math.max(lastPressure,lastChange) > 4000) {
+        profile--;
+        lastChange = now;
+    }
+};
+function streamScreen() {
+    const source = EJS_emulator.canvas?.tagName === 'CANVAS' ? EJS_emulator.canvas :
+        (EJS_emulator.Module?.canvas || document.querySelector('canvas.ejs_canvas, #game canvas'));
+    if (!source) { requestAnimationFrame(streamScreen); return; }
+    const capture = document.createElement('canvas');
+    const ctx = capture.getContext('2d',{alpha:false});
+    // Capture the composited track when available (also works with WebGL
+    // drawing buffers that are discarded after presentation).
+    const preview = document.createElement('video');
+    preview.muted = true;
+    preview.playsInline = true;
+    if (source.captureStream) {
+        try {
+            preview.srcObject = source.captureStream(60);
+            preview.play().catch(() => {});
+        } catch (_) { /* Use direct canvas capture if this WebView lacks track support. */ }
+    }
+    let encoding = false;
+    function tick(now) {
+        requestAnimationFrame(tick);
+        if (wanted[1] && now-lastGuestInput > 1400) setPad(2,0);
+        if (encoding || now < nextCapture-1 || document.hidden) return;
+        const settings = profiles[profile];
+        const interval = 1000/settings.fps;
+        const limit = baselineRtt === null ? 4 :
+            Math.min(20, Math.max(4, Math.ceil(baselineRtt/interval)+2));
+        if (outstanding.length >= limit && now-lastCapture < 500) return;
+        // A probe after a missing acknowledgement still occupies a bounded slot.
+        if (outstanding.length >= limit) outstanding.splice(0,outstanding.length-limit+1);
+        const useVideo = preview.readyState >= 2 && preview.videoWidth > 0;
+        const w = useVideo ? preview.videoWidth : source.width;
+        const h = useVideo ? preview.videoHeight : source.height;
+        if (!w || !h) return;
+        const scale = Math.min(1, settings.width/w, settings.width*288/352/h);
+        const width = Math.max(1,Math.round(w*scale)), height = Math.max(1,Math.round(h*scale));
+        if (capture.width !== width || capture.height !== height) {
+            capture.width = width; capture.height = height;
+        }
+        lastCapture = now;
+        nextCapture = Math.max(now-interval/2, nextCapture) + interval;
+        ctx.drawImage(useVideo ? preview : source,0,0,width,height);
+        const seq = Math.max(lastSequence+1,Math.floor(performance.timeOrigin+now));
+        encoding = true;
+        capture.toBlob(blob => {
+            if (!blob) { encoding = false; return; }
+            const reader = new FileReader();
+            reader.onload = () => {
+                if (!document.hidden && bridge.onHostVideoFrame(seq,reader.result.split(',')[1])) {
+                    lastSequence = seq;
+                    outstanding.push({seq, sent:performance.now()});
+                } else if (!document.hidden) reduceLoad(performance.now());
+            };
+            reader.onloadend = () => { encoding = false; };
+            reader.readAsDataURL(blob);
+        },'image/jpeg',settings.quality);
+    }
+    requestAnimationFrame(tick);
+}
+
+let newest = -1, decoding = false, pending = null;
+window.renderFrame = function(seq, jpeg) {
+    if (isHost || seq <= newest) return;
+    newest = seq;
+    pending = {seq,jpeg};
+    if (!decoding) drawNext();
+};
+function drawNext() {
+    const frame = pending;
+    if (!frame) { decoding = false; return; }
+    pending = null;
+    decoding = true;
+    const image = new Image();
+    image.onload = () => {
+        if (screen.width !== image.width || screen.height !== image.height) {
+            screen.width = image.width; screen.height = image.height;
+        }
+        screen.getContext('2d').drawImage(image,0,0);
+        statusBox.style.display = 'none';
+        bridge.onFramePresented(frame.seq);
+        drawNext();
+    };
+    image.onerror = drawNext;
+    image.src = 'data:image/jpeg;base64,' + frame.jpeg;
+}
+
+// Tap only the emulator output. Voice chat keeps its independent Android path.
+function tapGameAudio() {
+    const connect = AudioNode.prototype.connect;
+    const taps = new WeakMap();
+    AudioNode.prototype.connect = function(destination, ...args) {
+        const result = connect.call(this,destination,...args);
+        const context = this.context;
+        if (destination !== context.destination) return result;
+        let tap = taps.get(context);
+        if (!tap) {
+            tap = context.createScriptProcessor(2048,1,1);
+            taps.set(context,tap);
+            connect.call(tap,context.destination);
+            tap.onaudioprocess = event => {
+                if (!ready || document.hidden) return;
+                const src = event.inputBuffer.getChannelData(0);
+                const pcm = new Int16Array(src.length/2);
+                for (let i=0;i<pcm.length;i++) pcm[i] = Math.round(32767*Math.max(-1,Math.min(1,(src[2*i]+src[2*i+1])/2)));
+                // Include the source rate in the payload, also on older room relays.
+                bridge.onHostAudioFrame(Math.round(context.sampleRate/2)+':'+encode(new Uint8Array(pcm.buffer)));
+            };
+        }
+        connect.call(this,tap,args[0] || 0,0);
+        return result;
+    };
+}
+let audio, audioEnd = 0;
+window.playGameAudio = function(packet) {
+    if (isHost || document.hidden || !packet.includes(':')) return;
+    const [rate,data] = packet.split(':');
+    if (!(Number(rate)>=8000 && Number(rate)<=96000)) return;
+    if (!audio) audio = new AudioContext();
+    if (audio.state === 'suspended') { audio.resume().catch(()=>{}); return; }
+    const now = audio.currentTime;
+    if (audioEnd-now > .14) return;
+    const samples = new Int16Array(decode(data).buffer);
+    const buffer = audio.createBuffer(1,samples.length,Number(rate));
+    const output = buffer.getChannelData(0);
+    for(let i=0;i<samples.length;i++) output[i]=samples[i]/32768;
+    const node=audio.createBufferSource();
+    node.buffer=buffer; node.connect(audio.destination);
+    const start=Math.max(now+.008,audioEnd);
+    node.start(start); audioEnd=start+buffer.duration;
+};
+
+if (isHost) {
+    tapGameAudio();
+    window.EJS_forceLegacyCores = true;
+    window.EJS_player = '#game';
+    window.EJS_core = 'segaMD';
+    window.EJS_controlScheme = 'segaCD';
+    window.EJS_gameUrl = '/sega-api/roms/'+encodeURIComponent(params.get('rom'))+'.zip';
+    window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+    window.EJS_startOnLoaded = true;
+    window.EJS_volume = .9;
+    window.EJS_disableDatabases = true;
+    window.EJS_threads = false;
+    window.EJS_onGameStart = () => {
+        ready = true;
+        const audioContext = EJS_emulator.Module?.AL?.currentCtx?.audioCtx;
+        if (audioContext?.state === 'suspended') audioContext.resume().catch(()=>{});
+        setPad(1,wanted[0]); setPad(2,wanted[1]);
+        statusBox.style.display='none';
+        streamScreen();
+    };
+    const loader=document.createElement('script');
+    loader.src=window.EJS_pathtodata+'loader.js';
+    document.body.appendChild(loader);
+} else {
+    document.getElementById('game').style.display='none';
+    screen.style.display='block';
+    statusBox.textContent='در انتظار تصویر دستهٔ یک…';
+}
+})();
+</script>
+</html>

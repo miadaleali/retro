@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Sega Multiplayer Engine</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      position: fixed;
+      inset: 0;
+      width: 100% !important;
+      height: 100% !important;
+      background: #000 !important;
+      overflow: hidden !important;
+      font-family: Tahoma, sans-serif;
+    }
+    #game-wrap {
+      position: fixed;
+      inset: 0;
+      width: 100% !important;
+      height: 100% !important;
+      background: #000 !important;
+      overflow: hidden !important;
+    }
+    #game {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      background: #000 !important;
+      overflow: hidden !important;
+    }
+    .ejs_parent, .ejs_game, .ejs_canvas_parent {
+      position: absolute !important;
+      inset: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      background: #000 !important;
+    }
+    canvas.ejs_canvas {
+      display: block !important;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    /* Hide all EmulatorJS built-in touch controls, menus, popups & overlays so our native Android controller handles everything */
+    #game > div:not(.ejs_canvas_parent),
+    .ejs_virtualGamepad_parent,
+    .ejs_virtualGamepad_open,
+    .ejs_virtual_gamepad,
+    .ejs_virtual_gamepad_parent,
+    .ejs_menu_bar,
+    .ejs_menu_bar_hidden,
+    .ejs_context_menu,
+    .ejs_popup_container,
+    .ejs_ad_iframe,
+    .ejs_start_button,
+    .ejs_loading_text {
+      display: none !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+      visibility: hidden !important;
+      width: 0 !important;
+      height: 0 !important;
+      overflow: hidden !important;
+    }
+    #loading-overlay {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(circle, #141e30, #090d16);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      z-index: 999;
+      text-align: center;
+      padding: 20px;
+      pointer-events: none;
+    }
+    .spinner {
+      width: 46px;
+      height: 46px;
+      border: 4px solid rgba(88,166,255,0.2);
+      border-top-color: #58a6ff;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin-bottom: 14px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #status-txt { font-size: 15px; color: #58a6ff; font-weight: bold; margin-bottom: 6px; }
+    #sub-txt { font-size: 12px; color: #8b949e; }
+  </style>
+</head>
+<body>
+  <div id="game-wrap">
+    <div id="loading-overlay">
+      <div class="spinner"></div>
+      <div id="status-txt">در حال بارگذاری بازی سگا...</div>
+      <div id="sub-txt">آماده‌سازی تصویر و صدای ۶۰ فریم همزمان</div>
+    </div>
+    <div id="game"></div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const romId = params.get('rom') || 'umk3';
+    const role = params.get('role') || 'host'; // 'host' (Player 1) or 'guest' (Player 2)
+    const romUrl = `/sega-api/roms/${encodeURIComponent(romId)}.zip`;
+
+    // Fix Android WebView inside Compose AndroidView where 100vh can evaluate to 0px
+    function fixCanvasLayout() {
+      const w = window.innerWidth || document.documentElement.clientWidth || 640;
+      const h = window.innerHeight || document.documentElement.clientHeight || 360;
+      if (w <= 0 || h <= 0) return;
+
+      document.documentElement.style.setProperty('width', w + 'px', 'important');
+      document.documentElement.style.setProperty('height', h + 'px', 'important');
+      document.body.style.setProperty('width', w + 'px', 'important');
+      document.body.style.setProperty('height', h + 'px', 'important');
+
+      const gw = document.getElementById('game-wrap');
+      if (gw) {
+        gw.style.setProperty('width', w + 'px', 'important');
+        gw.style.setProperty('height', h + 'px', 'important');
+      }
+      const g = document.getElementById('game');
+      if (g) {
+        g.style.setProperty('width', w + 'px', 'important');
+        g.style.setProperty('height', h + 'px', 'important');
+      }
+      const cp = document.querySelector('.ejs_canvas_parent');
+      if (cp) {
+        cp.style.setProperty('width', w + 'px', 'important');
+        cp.style.setProperty('height', h + 'px', 'important');
+      }
+      const c = document.querySelector('canvas.ejs_canvas');
+      if (c) {
+        c.style.setProperty('width', w + 'px', 'important');
+        c.style.setProperty('height', h + 'px', 'important');
+        c.style.setProperty('display', 'block', 'important');
+        if (c.height <= 1 || c.width <= 1) {
+          window.dispatchEvent(new Event('resize'));
+        }
+      }
+    }
+
+    fixCanvasLayout();
+    window.addEventListener('resize', fixCanvasLayout);
+    setInterval(fixCanvasLayout, 350);
+
+    // Sega Genesis 6-Button mapping to EmulatorJS libretro indices:
+    // Bit 0: UP (4), Bit 1: DOWN (5), Bit 2: LEFT (6), Bit 3: RIGHT (7)
+    // Bit 4: A (1), Bit 5: B (0), Bit 6: C (8), Bit 7: START (3)
+    // Bit 8: X (10), Bit 9: Y (9), Bit 10: Z (11), Bit 11: MODE (2)
+    const BIT_TO_EJS = [
+      { bit: 0, id: 4 },   // UP
+      { bit: 1, id: 5 },   // DOWN
+      { bit: 2, id: 6 },   // LEFT
+      { bit: 3, id: 7 },   // RIGHT
+      { bit: 4, id: 1 },   // A
+      { bit: 5, id: 0 },   // B
+      { bit: 6, id: 8 },   // C
+      { bit: 7, id: 3 },   // START
+      { bit: 8, id: 10 },  // X
+      { bit: 9, id: 9 },   // Y
+      { bit: 10, id: 11 }, // Z
+      { bit: 11, id: 2 }   // MODE
+    ];
+
+    let prevMask = [0, 0];
+    let ejsReady = false;
+    let pendingRemoteState = null;
+
+    function applyControllerMask(playerIndex, mask) {
+      const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+      if (!gm) return;
+      const simFn = (gm.functions && gm.functions.simulateInput)
+        ? gm.functions.simulateInput.bind(gm.functions)
+        : (gm.simulateInput ? gm.simulateInput.bind(gm) : null);
+      if (!simFn) return;
+
+      const old = prevMask[playerIndex] || 0;
+      const diff = old ^ mask;
+      if (diff === 0) return;
+
+      for (let i = 0; i < BIT_TO_EJS.length; i++) {
+        const item = BIT_TO_EJS[i];
+        const flag = (1 << item.bit);
+        if (diff & flag) {
+          const pressed = (mask & flag) ? 1 : 0;
+          simFn(playerIndex, item.id, pressed);
+        }
+      }
+      prevMask[playerIndex] = mask;
+    }
+
+    window.setPlayerMask = function(controllerNumber, mask) {
+      const idx = (controllerNumber === 2) ? 1 : 0;
+      applyControllerMask(idx, mask);
+    };
+
+    function uint8ToBase64(u8Arr) {
+      const CHUNK_SIZE = 0x8000;
+      let index = 0;
+      const length = u8Arr.length;
+      let result = '';
+      let slice;
+      while (index < length) {
+        slice = u8Arr.subarray(index, Math.min(index + CHUNK_SIZE, length));
+        result += String.fromCharCode.apply(null, slice);
+        index += CHUNK_SIZE;
+      }
+      return btoa(result);
+    }
+
+    function base64ToUint8(base64) {
+      const bin = atob(base64);
+      const len = bin.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    async function compressStateBytes(u8Arr) {
+      try {
+        if (typeof CompressionStream === 'function') {
+          const cs = new CompressionStream('gzip');
+          const writer = cs.writable.getWriter();
+          writer.write(u8Arr);
+          writer.close();
+          const buf = await new Response(cs.readable).arrayBuffer();
+          return 'GZ:' + uint8ToBase64(new Uint8Array(buf));
+        }
+      } catch (e) {}
+      return uint8ToBase64(u8Arr);
+    }
+
+    async function decompressStateBytes(b64Str) {
+      if (b64Str.startsWith('GZ:') && typeof DecompressionStream === 'function') {
+        const raw = base64ToUint8(b64Str.slice(3));
+        const ds = new DecompressionStream('gzip');
+        const writer = ds.writable.getWriter();
+        writer.write(raw);
+        writer.close();
+        const buf = await new Response(ds.readable).arrayBuffer();
+        return new Uint8Array(buf);
+      }
+      return base64ToUint8(b64Str);
+    }
+
+    window.applyRemoteState = async function(base64State) {
+      if (!base64State) return;
+      if (!ejsReady) {
+        pendingRemoteState = base64State;
+        return;
+      }
+      try {
+        const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+        if (gm && typeof gm.loadState === 'function') {
+          const bytes = await decompressStateBytes(base64State);
+          gm.loadState(bytes);
+        }
+      } catch (e) {
+        console.warn('applyRemoteState error:', e);
+      }
+    };
+
+    window.requestManualSave = async function(slot) {
+      if (!ejsReady) return;
+      try {
+        const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+        if (gm && typeof gm.getState === 'function') {
+          const stateBytes = gm.getState();
+          if (stateBytes && stateBytes.length > 0) {
+            const b64 = await compressStateBytes(stateBytes);
+            if (window.AndroidBridge && window.AndroidBridge.onManualSaveState) {
+              window.AndroidBridge.onManualSaveState(slot || 1, b64);
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('requestManualSave error:', e);
+      }
+    };
+
+    window.sendStateSnapshot = async function() {
+      if (!ejsReady || role !== 'host') return;
+      try {
+        const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+        if (gm && typeof gm.getState === 'function') {
+          const stateBytes = gm.getState();
+          if (stateBytes && stateBytes.length > 0) {
+            const b64 = await compressStateBytes(stateBytes);
+            if (window.AndroidBridge && window.AndroidBridge.onHostStateSnapshot) {
+              window.AndroidBridge.onHostStateSnapshot(b64);
+            }
+          }
+        }
+      } catch (e) {}
+    };
+
+    function startHostStateBroadcaster() {
+      if (role !== 'host') return;
+      setTimeout(window.sendStateSnapshot, 1200);
+      setTimeout(window.sendStateSnapshot, 3500);
+    }
+
+    window.EJS_forceLegacyCores = true;
+    window.EJS_player = '#game';
+    window.EJS_core = 'segaMD';
+    window.EJS_controlScheme = 'segaCD'; // 6-button pad (A,B,C,X,Y,Z + Start + Mode)
+    window.EJS_gameUrl = romUrl;
+    window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+    window.EJS_startOnLoaded = true;
+    window.EJS_volume = 0.9;
+    window.EJS_disableDatabases = true;
+    window.EJS_threads = false;
+
+    window.EJS_onGameStart = function() {
+      ejsReady = true;
+      fixCanvasLayout();
+      setTimeout(fixCanvasLayout, 100);
+      setTimeout(fixCanvasLayout, 500);
+
+      const overlay = document.getElementById('loading-overlay');
+      if (overlay) overlay.style.display = 'none';
+
+      // Ensure WebAudio context is resumed on Android WebView
+      try {
+        const al = window.EJS_emulator && window.EJS_emulator.Module && window.EJS_emulator.Module.AL;
+        if (al && al.currentCtx && al.currentCtx.audioCtx && al.currentCtx.audioCtx.state === 'suspended') {
+          al.currentCtx.audioCtx.resume();
+        }
+      } catch (e) {}
+
+      if (pendingRemoteState) {
+        const st = pendingRemoteState;
+        pendingRemoteState = null;
+        setTimeout(() => window.applyRemoteState(st), 250);
+      }
+
+      if (window.AndroidBridge && window.AndroidBridge.onEmulatorReady) {
+        window.AndroidBridge.onEmulatorReady();
+      }
+      if (role === 'host') {
+        startHostStateBroadcaster();
+      }
+    };
+
+    const script = document.createElement('script');
+    script.src = 'https://cdn.emulatorjs.org/stable/data/loader.js';
+    document.body.appendChild(script);
+  </script>
+</body>
+</html>

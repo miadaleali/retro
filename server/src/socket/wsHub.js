@@ -1,0 +1,1671 @@
+const NardRules = require('../games/backgammon');
+const { randomInt } = require('node:crypto');
+const BackgammonRooms = require('./backgammonRooms');
+const Shelem = require('../games/shelem');
+const WebSocket = require('ws');
+const url = require('url');
+const { verifyToken } = require('../middleware/auth');
+const User = require('../models/User');
+const { SEGA_GAMES, RETRO_GAMES, findGame } = require('../config/gamesCatalog');
+
+const HOKM_ABSENCE_MS = 180000;
+
+// Older clients play signed little-endian PCM at 16 kHz. A new uplink is 8 kHz G.711 µ-law.
+function expandVoice(data) {
+  const pcm = Buffer.alloc(data.length * 4);
+  for (let i = 0; i < data.length; i++) {
+    const code = data[i] ^ 255;
+    const magnitude = (((code & 15) * 8 + 132) << ((code >> 4) & 7)) - 132;
+    const sample = code & 128 ? -magnitude : magnitude;
+    pcm.writeInt16LE(sample, 4 * i);
+    pcm.writeInt16LE(sample, 4 * i + 2);
+  }
+  return pcm;
+}
+
+class WsHub {
+  constructor(server) {
+    this.wss = new WebSocket.Server({ noServer: true });
+    this.backgammon = new BackgammonRooms(this);
+    this.clients = new Map(); // ws -> { user, currentRoomId, currentHokmRoomId }
+    this.userSockets = new Map(); // userId -> Set<ws>
+    this.rooms = new Map(); // roomId -> SegaRoomObject
+    this.hokmRooms = new Map(); // roomId -> HokmRoomObject (4 seats)
+    this.publicMessages = []; // last 60 public chat messages
+    this.privateMessages = new Map(); // pairKey -> Array<PrivateChatMessage>
+    this.disconnectTimers = new Map(); // userId -> TimeoutId
+
+    this.wss.on('headers', headers => headers.push('X-Shahsara-Solo: 1', 'X-Shahsara-Room-Policy: 2', 'X-Shahsara-Voice: 1'));
+
+    server.on('upgrade', (request, socket, head) => {
+      const parsed = url.parse(request.url, true);
+      if (parsed.pathname && parsed.pathname.startsWith('/sega-ws')) {
+        this.wss.handleUpgrade(request, socket, head, (ws) => {
+          this.wss.emit('connection', ws, request, parsed.query);
+        });
+      } else {
+        socket.destroy();
+      }
+    });
+
+    // A killed app or a broken network may never send a close frame.
+    const heartbeat = setInterval(() => {
+      const now = Date.now();
+      for (const [ws, connection] of this.clients) {
+        const interval = connection.currentRoomId || connection.currentHokmRoomId ? 5000 : 30000;
+        if (now - (ws.lastPingAt || 0) < interval) continue;
+        ws.lastPingAt = now;
+        if (ws.awaitingPong) ws.terminate();
+        else if (ws.readyState === WebSocket.OPEN) {
+          ws.awaitingPong = true;
+          ws.ping();
+        }
+      }
+    }, 5000);
+    heartbeat.unref();
+    server.on('close', () => clearInterval(heartbeat));
+    this.wss.on('connection', (ws, req, query) => this.onConnection(ws, req, query));
+  }
+
+  async onConnection(ws, req, query) {
+    try {
+      if (query.channel === 'voice') {
+        const { uid } = verifyToken((req.headers.authorization || '').replace(/^Bearer /, ''));
+        this.attachVoice(ws, String(uid), query.session, query.room);
+        return;
+      }
+      const token = query.token || '';
+      if (!token) {
+        ws.close(4001, 'Unauthorized');
+        return;
+      }
+      const decoded = verifyToken(token);
+      const dbUser = await User.findById(decoded.uid);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!dbUser) {
+        ws.close(4001, 'User not found');
+        return;
+      }
+
+      const safeUser = {
+        id: dbUser._id.toString(),
+        username: dbUser.username,
+        displayName: dbUser.displayName,
+        photoUrl: dbUser.photoUrl || '',
+        avatarColor: dbUser.avatarColor || '#FF5722',
+        age: dbUser.age || 0,
+        gender: dbUser.gender || '',
+        profileCompleted: !!dbUser.profileCompleted,
+        wins: dbUser.wins || 0,
+        hokmPoints: dbUser.hokmPoints || 0,
+        gamesPlayed: dbUser.gamesPlayed || 0,
+      };
+
+      // Android can detect a short loss before the old TCP connection times out.
+      // Only retire the authenticated user's socket for that specific lost network session.
+      if (typeof query.lost === 'string' && query.lost.length === 36) {
+        for (const old of this.userSockets.get(safeUser.id) || []) {
+          if (this.clients.get(old)?.session === query.lost) {
+            this.onClose(old);
+            old.terminate();
+          }
+        }
+      }
+      const pending = this.disconnectTimers.get(safeUser.id);
+      if (pending && Date.now() >= pending.until) pending.expire();
+
+      // Re-attach user to any active Sega or Hokm room they are currently seated in
+      let activeSegaRoomId = null;
+      for (const [rId, r] of this.rooms) {
+        if (r.game?.consoleType && query.nintendo !== '1') continue;
+        if ((r.seat1 && r.seat1.id === safeUser.id) || (r.seat2 && r.seat2.id === safeUser.id)) {
+          activeSegaRoomId = rId;
+          break;
+        }
+      }
+      if (pending && activeSegaRoomId === pending.roomId && this.disconnectTimers.get(safeUser.id) === pending) {
+        clearTimeout(pending.timer);
+        this.disconnectTimers.delete(safeUser.id);
+      }
+      let activeHokmRoomId = null;
+      let activeHokmSeat = -1;
+      for (const [rId, r] of this.hokmRooms) {
+        if (r.shelemRules && query.shelem !== '1') continue;
+        const present = query.appActive !== 'false' || this.hasHokmSocket(safeUser.id, rId);
+        if (r.seats.some(s => s.userId === safeUser.id)) this.setHokmPresence(r, safeUser.id, present);
+        if (!this.hokmRooms.has(rId)) continue;
+        const foundSeat = r.seats && r.seats.find(s => s.userId === safeUser.id);
+        if (foundSeat) {
+          activeHokmRoomId = rId;
+          activeHokmSeat = foundSeat.seatIndex;
+          break;
+        }
+      }
+
+      this.clients.set(ws, {
+        user: safeUser,
+        session: query.session,
+        separateVoice: query.voiceV === '1',
+        appActive: query.appActive !== 'false',
+        supportsShelem: query.shelem === '1',
+        supportsNintendo: query.nintendo === '1',
+        currentRoomId: activeSegaRoomId,
+        currentHokmRoomId: activeHokmRoomId,
+      });
+      if (!this.userSockets.has(safeUser.id)) {
+        this.userSockets.set(safeUser.id, new Set());
+      }
+      this.userSockets.get(safeUser.id).add(ws);
+      this.backgammon.connected(safeUser.id);
+
+      const activeHokmRoomObj = activeHokmRoomId ? this.hokmRooms.get(activeHokmRoomId) : null;
+
+      // Send initial lobby snapshot to connected user (including any active room they were in!)
+      this.send(ws, {
+        type: 'init_state',
+        voiceChannel: 1,
+        user: safeUser,
+        games: query.nintendo === '1' ? RETRO_GAMES : SEGA_GAMES,
+        rooms: this.getPublicRoomsList(query.nintendo === '1'),
+        hokmRooms: this.getHokmRoomsList(),
+        shelemRooms: this.getHokmRoomsList(true),
+        shelemTableVersion: 2,
+        backgammonVersion: 1,
+        nardRoomVersion: 1,
+        onlineUsers: this.getOnlineUsersList(),
+        publicChat: this.publicMessages,
+        activeHokmRoom: activeHokmRoomObj ? this.serializeHokmRoom(activeHokmRoomObj) : null,
+        myHokmSeat: activeHokmSeat,
+        activeHokmGameState: activeHokmRoomObj ? activeHokmRoomObj.gameState : null,
+      });
+
+      if (activeHokmRoomObj?.shelem) this.sendShelem(ws, activeHokmRoomObj, activeHokmSeat);
+      if (activeHokmRoomObj?.gameState) this.sendConcessionOffer(ws, activeHokmRoomObj, activeHokmSeat);
+      if (activeHokmRoomObj) {
+        this.broadcastHokmRoom(activeHokmRoomId, {
+          type: 'hokm_room_updated',
+          room: this.serializeHokmRoom(activeHokmRoomObj),
+        }, ws);
+        if (activeHokmRoomObj.gameState) {
+          this.broadcastHokmRoom(activeHokmRoomId, {
+            type: 'hokm_state_sync',
+            gameState: activeHokmRoomObj.gameState,
+          }, ws);
+        }
+      }
+
+      this.broadcastLobbyState();
+
+      ws.on('pong', () => { ws.awaitingPong = false; });
+      ws.on('message', (raw) => this.onMessage(ws, raw));
+      ws.on('close', () => this.onClose(ws));
+      ws.on('error', () => {});
+    } catch (err) {
+      ws.close(4001, 'Invalid token');
+    }
+  }
+
+  send(ws, data) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(data));
+    }
+  }
+
+  sendToUser(userId, data) {
+    const set = this.userSockets.get(userId);
+    if (!set) return;
+    for (const ws of set) {
+      this.send(ws, data);
+    }
+  }
+
+  notifyUser(userId, event) {
+    this.sendToUser(userId, event);
+    require('../notifications/alerts').publish(this, userId, event)
+      .catch(error => console.error('Club notification delivery failed', error.code || error.name));
+  }
+
+  broadcastAll(data) {
+    const payload = JSON.stringify(data);
+    for (const [ws] of this.clients) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      }
+    }
+  }
+
+  broadcastRoom(roomId, data, excludeWs = null) {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    const payload = JSON.stringify(data);
+    for (const [ws, info] of this.clients) {
+      if (info.currentRoomId === roomId && ws !== excludeWs && ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      }
+    }
+  }
+
+  sendSegaPeer(room, userId, data, realtimeMedia = false) {
+    for (const ws of this.userSockets.get(userId) || []) {
+      if (this.clients.get(ws)?.currentRoomId !== room.id || ws.readyState !== WebSocket.OPEN) continue;
+      if (realtimeMedia && ws.bufferedAmount > 64 * 1024) continue;
+      this.send(ws, { ...data, roomId: room.id });
+    }
+  }
+
+  voiceRoom(client) {
+    const card = this.hokmRooms.get(client.currentHokmRoomId);
+    const room = card || this.rooms.get(client.currentRoomId);
+    if (!room?.voiceEnabled) return null;
+    const ids = card ? room.seats.map(s => s.userId) : [room.seat1?.id, room.seat2?.id];
+    const seat = ids.indexOf(client.user.id);
+    if (seat < 0) return null;
+    return { key: (card ? 'card:' : 'retro:') + room.id, ids, seat };
+  }
+
+  // This socket belongs to a logged-in session. It never counts as a player or keeps a seat alive.
+  attachVoice(ws, userId, session, key) {
+    if (typeof session !== 'string' || session.length !== 36 || typeof key !== 'string') {
+      return ws.close(4003, 'Invalid voice session');
+    }
+    const client = [...(this.userSockets.get(userId) || [])].map(s => this.clients.get(s))
+      .find(c => c && c.session === session && this.voiceRoom(c)?.key === key);
+    if (!client) return ws.close(4003, 'Room unavailable');
+    client.voice?.close();
+    client.separateVoice = true;
+    client.voice = ws;
+    client.voiceKey = key;
+    ws.on('error', () => {});
+    ws.on('close', () => {
+      if (client.voice === ws) client.voice = null;
+    });
+    ws.on('message', (raw, binary) => {
+      if (client.voice !== ws || !binary || raw.length !== 400) return;
+      this.relayVoice(client, raw, true);
+    });
+  }
+
+  relayVoice(client, data, compact) {
+    const room = this.voiceRoom(client);
+    if (!room || client.appActive === false || (compact && client.voiceKey !== room.key)) return;
+    // Allow brief bursts after network jitter, but never queue a backlog of old speech.
+    const now = Date.now();
+    const due = Math.max(now - 150, client.voiceDue || 0);
+    if (due > now + 50) return;
+    client.voiceDue = due + 50;
+    let legacy, frame;
+    for (const id of room.ids) {
+      if (!id || id === client.user.id) continue;
+      for (const socket of this.userSockets.get(id) || []) {
+        const target = this.clients.get(socket);
+        if (!target || target.appActive === false || this.voiceRoom(target)?.key !== room.key) continue;
+        const voice = target.voiceKey === room.key ? target.voice : null;
+        if (voice?.readyState === WebSocket.OPEN && (voice.bufferedAmount || 0) < 1200) {
+          if (!frame) {
+            frame = Buffer.alloc(compact ? 401 : 1601);
+            frame[0] = room.seat;
+            data.copy(frame, 1);
+          }
+          voice.send(frame);
+        } else if (!target.separateVoice && socket.readyState === WebSocket.OPEN && (socket.bufferedAmount || 0) < 2200) {
+          if (!legacy) {
+            const pcm = compact ? expandVoice(data) : data;
+            legacy = JSON.stringify({ type: 'voice_chunk', fromId: client.user.id, pcmBase64: pcm.toString('base64') });
+          }
+          socket.send(legacy);
+        }
+      }
+    }
+  }
+
+  updateConnectedUser(dbUser) {
+    const uid = dbUser._id.toString();
+    for (const [, info] of this.clients) {
+      if (info && info.user && info.user.id === uid) {
+        info.user.username = dbUser.username;
+        info.user.displayName = dbUser.displayName;
+        info.user.photoUrl = dbUser.photoUrl || '';
+        info.user.avatarColor = dbUser.avatarColor || '#FF5722';
+        info.user.age = dbUser.age || 0;
+        info.user.gender = dbUser.gender || '';
+        info.user.profileCompleted = !!dbUser.profileCompleted;
+      }
+    }
+    this.broadcastLobbyState();
+  }
+
+  getOnlineUserIds() {
+    return new Set(this.userSockets.keys());
+  }
+
+  getOnlineUsersList() {
+    const seen = new Map();
+    for (const [, info] of this.clients) {
+      if (info && info.user && !seen.has(info.user.id)) {
+        seen.set(info.user.id, {
+          id: info.user.id,
+          username: info.user.username,
+          displayName: info.user.displayName,
+          photoUrl: info.user.photoUrl,
+          avatarColor: info.user.avatarColor,
+          age: info.user.age || 0,
+          gender: info.user.gender || '',
+          profileCompleted: !!info.user.profileCompleted,
+          wins: info.user.wins,
+          inRoom: !!info.currentRoomId,
+        });
+      }
+    }
+    return Array.from(seen.values());
+  }
+
+  getPublicRoomsList(includeNintendo = true) {
+    const list = [];
+    for (const [, room] of this.rooms) {
+      if (includeNintendo || !room.game?.consoleType) list.push(this.serializeRoom(room));
+    }
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  serializeRoom(room) {
+    return {
+      id: room.id,
+      name: room.name,
+      consoleType: room.consoleType || 'sega',
+      game: room.game,
+      hostId: room.hostId,
+      isPrivate: !!room.password,
+      chatEnabled: room.chatEnabled !== false,
+      voiceEnabled: room.voiceEnabled !== false,
+      solo: room.solo === true,
+      status: room.status, // 'waiting' | 'ready' | 'playing'
+      seat1: room.seat1,
+      seat2: room.seat2,
+      createdAt: room.createdAt,
+    };
+  }
+
+  getPairKey(uid1, uid2) {
+    return [String(uid1), String(uid2)].sort().join('_');
+  }
+
+  getPrivateMessages(uid1, uid2) {
+    const key = this.getPairKey(uid1, uid2);
+    return this.privateMessages.get(key) || [];
+  }
+
+  broadcastHokmRoom(roomId, data, excludeWs = null) {
+    const room = this.hokmRooms.get(roomId);
+    if (!room) return;
+    const payload = JSON.stringify(data);
+    for (const [ws, info] of this.clients) {
+      if (info.currentHokmRoomId === roomId && ws !== excludeWs && ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      }
+    }
+  }
+
+  getHokmRoomsList(shelem = false) {
+    const list = [];
+    for (const [, room] of this.hokmRooms) {
+      if (Boolean(room.shelemRules) === shelem) list.push(this.serializeHokmRoom(room));
+    }
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  serializeHokmRoom(room) {
+    return {
+      id: room.id,
+      name: room.name,
+      hostId: room.hostId,
+      targetScore: room.targetScore || 7,
+      minLevel: room.minLevel || 0,
+      isPrivate: !!room.password,
+      chatEnabled: room.chatEnabled !== false,
+      voiceEnabled: room.voiceEnabled !== false,
+      status: room.status || 'waiting',
+      shelemRules: room.shelemRules,
+      teamScore: room.shelem?.score || room.gameState?.teamScore || [0, 0],
+      seats: room.seats,
+      createdAt: room.createdAt,
+    };
+  }
+
+  broadcastLobbyState() {
+    const state = {
+      type: 'lobby_update',
+      rooms: this.getPublicRoomsList(),
+      hokmRooms: this.getHokmRoomsList(),
+      shelemRooms: this.getHokmRoomsList(true),
+      onlineUsers: this.getOnlineUsersList(),
+    };
+    const full = JSON.stringify(state);
+    const legacy = JSON.stringify({ ...state, rooms: state.rooms.filter(r => !r.game?.consoleType) });
+    for (const [socket, client] of this.clients) {
+      if (socket.readyState === WebSocket.OPEN) socket.send(client.supportsNintendo ? full : legacy);
+    }
+  }
+
+  async onMessage(ws, raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+
+    const client = this.clients.get(ws);
+    if (!client) return;
+    const { user } = client;
+
+    if (msg.type === 'nard_shared_action') {
+      const room = this.rooms.get(client.currentRoomId);
+      if (!room || msg.roomId !== room.id || room.status !== 'playing' || !room.nardState) return;
+      const seat = room.seat1?.id === user.id ? 0 : room.seat2?.id === user.id ? 1 : -1;
+      if (seat < 0) return;
+      const packet = msg.packet || {};
+      const game = room.nardState;
+      const snapshot = () => ({ type: 'nard_shared_state', roomId: room.id, packet: { kind: 'state', game: room.nardState } });
+      if (packet.kind === 'hello' || seat !== game.turn || packet.version !== game.version)
+        return this.send(ws,snapshot());
+      try {
+        if (packet.kind === 'roll') room.nardState = NardRules.roll(game,() => randomInt(1,7));
+        else if (packet.kind === 'move') room.nardState = NardRules.move(game,packet.from,packet.to,packet.die);
+        else return;
+      } catch { return this.send(ws,snapshot()); }
+      this.broadcastRoom(room.id,snapshot());
+      if (room.nardState.phase === 'won') {
+        const winner = room.nardState.turn === 0 ? room.seat1 : room.seat2;
+        room.status = 'ready';
+        this.broadcastRoom(room.id, {
+          type: 'room_updated', room: this.serializeRoom(room),
+          notice: `${winner.displayName} برندهٔ تخته‌نرد شد`,
+        });
+        this.broadcastLobbyState();
+      }
+      return;
+    }
+    if (typeof msg.type === 'string' && msg.type.startsWith('nard_')) return this.backgammon.handle(ws,client,msg);
+    switch (msg.type) {
+      // ─── PUBLIC LOBBY CHAT ──────────────────────────────────────────────────
+      case 'public_chat': {
+        const text = (msg.text || '').trim().slice(0, 400);
+        if (!text) return;
+        const chatItem = {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          senderId: user.id,
+          senderName: user.displayName,
+          senderUsername: user.username,
+          senderPhotoUrl: user.photoUrl || '',
+          avatarColor: user.avatarColor,
+          text,
+          roomInvite: msg.roomInvite || null,
+          timestamp: Date.now(),
+        };
+        this.publicMessages.push(chatItem);
+        if (this.publicMessages.length > 60) {
+          this.publicMessages.shift();
+        }
+        this.broadcastAll({ type: 'public_chat_message', message: chatItem });
+        break;
+      }
+
+      // ─── CREATE ROOM ────────────────────────────────────────────────────────
+      case 'create_room': {
+        const nard = msg.gameId === 'backgammon';
+        const game = nard ? { id:'backgammon', title:'Backgammon', titleFa:'تخته‌نرد', genre:'تخته‌ای', players:'۲ نفره' } :
+          (msg.gameId ? findGame(msg.gameId) : SEGA_GAMES[0]);
+        if (!game || (game.consoleType && !client.supportsNintendo)) {
+          this.send(ws, { type: 'error', message: 'این بازی در این نسخه در دسترس نیست.' });
+          return;
+        }
+        this.leaveCurrentRoom(ws, false);
+        const roomId = Math.random().toString(36).substring(2, 7).toUpperCase();
+        const password = (msg.password || '').trim();
+        const roomName = (msg.roomName || `میز ${user.displayName}`).trim().slice(0, 40);
+
+        const room = {
+          id: roomId,
+          name: roomName,
+          consoleType: nard ? 'backgammon' : (game.consoleType || 'sega'),
+          game,
+          hostId: user.id,
+          password: password || null,
+          chatEnabled: msg.chatEnabled !== false,
+          voiceEnabled: msg.voiceEnabled !== false,
+          status: 'waiting',
+          seat1: { ...user, ready: true, controller: 1 },
+          seat2: null,
+          createdAt: Date.now(),
+        };
+
+        this.rooms.set(roomId, room);
+        client.currentRoomId = roomId;
+
+        this.send(ws, {
+          type: 'room_joined',
+          room: this.serializeRoom(room),
+          myController: 1,
+        });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      // ─── JOIN ROOM ──────────────────────────────────────────────────────────
+      case 'join_room': {
+        const roomId = (msg.roomId || '').trim().toUpperCase();
+        const room = this.rooms.get(roomId);
+        if (!room) {
+          this.send(ws, { type: 'error', message: 'این اتاق دیگر وجود ندارد یا بسته شده است' });
+          return;
+        }
+        if (room.solo && room.hostId !== user.id) {
+          this.send(ws, { type: 'error', message: 'میزبان در حال بازی تک‌نفره است.' });
+          return;
+        }
+        if ((msg.gameId && msg.gameId !== room.game.id) ||
+            (room.game.id.startsWith('md_') && msg.romSha256 !== room.game.sha256)) {
+          this.send(ws, { type: 'error', message: 'برای نشستن روی این میز، کارتریج همین نسخه باید آماده باشد.' });
+          return;
+        }
+        if (room.game?.consoleType && !client.supportsNintendo) {
+          this.send(ws, { type: 'error', message: 'برای ورود به اتاق نینتندو نسخهٔ بومی جدید را نصب کنید.' });
+          return;
+        }
+        if (room.password && room.password !== (msg.password || '').trim() && room.hostId !== user.id) {
+          this.send(ws, { type: 'error', message: 'رمز عبور اتاق نادرست است 🔒' });
+          return;
+        }
+
+        // Check if already seated in this room
+        if (room.seat1 && room.seat1.id === user.id) {
+          client.currentRoomId = roomId;
+          this.send(ws, { type: 'room_joined', room: this.serializeRoom(room), myController: 1 });
+          return;
+        }
+        if (room.seat2 && room.seat2.id !== user.id) {
+          this.send(ws, { type: 'error', message: 'ظرفیت این اتاق تکمیل است (۲ از ۲ صندلی پر است)' });
+          return;
+        }
+
+        this.leaveCurrentRoom(ws, false);
+        room.seat2 = { ...user, ready: true, controller: 2 };
+        room.status = 'ready';
+        client.currentRoomId = roomId;
+
+        this.send(ws, {
+          type: 'room_joined',
+          room: this.serializeRoom(room),
+          myController: 2,
+        });
+
+        this.broadcastRoom(roomId, {
+          type: 'room_updated',
+          room: this.serializeRoom(room),
+        });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      // ─── LEAVE ROOM ─────────────────────────────────────────────────────────
+      case 'leave_room': {
+        this.leaveCurrentRoom(ws, true);
+        this.send(ws, { type: 'room_left' });
+        break;
+      }
+
+      // ─── INVITE FRIEND TO ROOM ──────────────────────────────────────────────
+      case 'invite_friend': {
+        const roomId = client.currentRoomId;
+        const room = this.rooms.get(roomId);
+        if (!room || !msg.targetUserId) return;
+        this.notifyUser(msg.targetUserId, {
+          type: 'room_invitation',
+          fromUser: user,
+          room: this.serializeRoom(room),
+          password: room.password || '',
+        });
+        this.send(ws, { type: 'toast', message: 'دعوت‌نامه برای دوست شما ارسال شد 📨' });
+        break;
+      }
+
+      // ─── SHARE ROOM TO PUBLIC CHAT ──────────────────────────────────────────
+      case 'share_room_to_lobby': {
+        const roomId = client.currentRoomId;
+        const room = this.rooms.get(roomId);
+        if (!room) return;
+        const chatItem = {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          senderId: user.id,
+          senderName: user.displayName,
+          senderUsername: user.username,
+          senderPhotoUrl: user.photoUrl || '',
+          avatarColor: user.avatarColor,
+          text: `🎮 منتظر همبازی در «${room.game.titleFa}» هستم! روی دکمه زیر بزنید و روی صندلی ۲ بنشینید:`,
+          roomInvite: {
+            roomId: room.id,
+            gameTitle: room.game.titleFa,
+            isPrivate: !!room.password,
+          },
+          timestamp: Date.now(),
+        };
+        this.publicMessages.push(chatItem);
+        if (this.publicMessages.length > 60) this.publicMessages.shift();
+        this.broadcastAll({ type: 'public_chat_message', message: chatItem });
+        this.send(ws, { type: 'toast', message: 'میز بازی در چت عمومی لابی به اشتراک گذاشته شد 📢' });
+        break;
+      }
+
+      // ─── START MULTIPLAYER GAME ─────────────────────────────────────────────
+      case 'start_game': {
+        const roomId = client.currentRoomId;
+        const room = this.rooms.get(roomId);
+        if (!room || room.hostId !== user.id || room.status === 'playing') return;
+        if (msg.roomId && msg.roomId !== roomId) return;
+        const nard = room.game.id === 'backgammon' || room.name.startsWith('تخته‌نرد · ');
+        const solo = msg.solo === true;
+        if (solo && (nard || room.seat2)) {
+          this.send(ws, { type: 'error', message: 'شروع تک‌نفره فقط برای میز کنسول با صندلی دوم خالی ممکن است.' });
+          return;
+        }
+        if (!solo && !room.seat2) {
+          this.send(ws, { type: 'error', message: 'هنوز بازیکن دوم روی صندلی ۲ ننشسته است!' });
+          return;
+        }
+        room.solo = solo;
+        if (nard) room.nardState = NardRules.start();
+        room.status = 'playing';
+        this.broadcastRoom(roomId, {
+          type: 'game_started',
+          room: this.serializeRoom(room),
+        });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'end_solo_game': {
+        const room = this.rooms.get(client.currentRoomId);
+        if (!room || room.id !== msg.roomId || room.hostId !== user.id || !room.solo) return;
+        room.solo = false;
+        room.status = 'waiting';
+        this.broadcastRoom(room.id, { type: 'room_updated', room: this.serializeRoom(room) });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      // ─── IN-ROOM / IN-GAME TEXT CHAT ────────────────────────────────────────
+      case 'room_chat': {
+        const roomId = client.currentRoomId;
+        const room = this.rooms.get(roomId);
+        if (!room || !room.chatEnabled) return;
+        const text = (msg.text || '').trim().slice(0, 300);
+        if (!text) return;
+        this.broadcastRoom(roomId, {
+          type: 'room_chat_message',
+          message: {
+            id: Date.now().toString(36),
+            senderId: user.id,
+            senderName: user.displayName,
+            controller: room.hostId === user.id ? 1 : 2,
+            text,
+            timestamp: Date.now(),
+          },
+        });
+        break;
+      }
+
+      case 'pad_input':
+      case 'webrtc_signal':
+      case 'emu_state':
+      case 'request_host_state':
+      case 'video_frame':
+      case 'audio_frame': {
+        const room = this.rooms.get(client.currentRoomId);
+        if (!room || room.status !== 'playing' || !room.seat1 || !room.seat2) return;
+        if (msg.roomId != null && msg.roomId !== room.id) return;
+        const host = user.id === room.seat1.id;
+        if (!host && user.id !== room.seat2.id) return;
+        const peer = host ? room.seat2.id : room.seat1.id;
+        switch (msg.type) {
+          case 'pad_input':
+            if (Number.isInteger(msg.mask)) this.sendSegaPeer(room, peer, {
+              type: 'remote_pad_input', controller: host ? 1 : 2, mask: msg.mask & 0xfff,
+              frame: msg.frame || 0, t: msg.t || Date.now(),
+            });
+            break;
+          case 'webrtc_signal':
+            this.sendSegaPeer(room, peer, { type: msg.type, fromId: user.id, signal: msg.signal });
+            break;
+          case 'emu_state':
+            if ((host || msg.isManualLoad === true) && typeof msg.stateBase64 === 'string') {
+              this.sendSegaPeer(room, peer, {
+                type: msg.type, stateBase64: msg.stateBase64, frame: msg.frame || 0,
+                isManualLoad: msg.isManualLoad === true, slot: msg.slot || 1, senderName: user.displayName,
+              });
+            }
+            break;
+          case 'request_host_state':
+            if (!host) this.sendSegaPeer(room, peer, { type: msg.type });
+            break;
+          case 'video_frame':
+            if (host && Number.isSafeInteger(msg.frame) && msg.frame >= 0 &&
+                typeof msg.jpegBase64 === 'string' && msg.jpegBase64.length <= 256 * 1024) {
+              this.sendSegaPeer(room, peer, { type: msg.type, jpegBase64: msg.jpegBase64, frame: msg.frame }, true);
+            }
+            break;
+          case 'audio_frame':
+            if (host && typeof msg.pcmBase64 === 'string' && msg.pcmBase64.length <= 64 * 1024) {
+              this.sendSegaPeer(room, peer, { type: msg.type, pcmBase64: msg.pcmBase64 }, true);
+            }
+            break;
+        }
+        break;
+      }
+
+      case 'voice_chunk': {
+        const raw = msg.pcmBase64;
+        if (typeof raw === 'string' && raw.length <= 2136) {
+          const pcm = Buffer.from(raw, 'base64');
+          if (pcm.length && pcm.length <= 1600) this.relayVoice(client, pcm, false);
+        }
+        break;
+      }
+
+      // ─── PLAYER APP FOREGROUND / BACKGROUND PRESENCE (Yellow Away Indicator) ─
+      case 'player_app_state': {
+        client.appActive = !!msg.isActive;
+        const isActive = client.appActive || this.hasHokmSocket(user.id, client.currentHokmRoomId);
+        const hokmRoomId = client.currentHokmRoomId;
+        if (hokmRoomId) {
+          const room = this.hokmRooms.get(hokmRoomId);
+          if (room) {
+            this.updateHokmPresence(room, user.id, isActive);
+          }
+        }
+        break;
+      }
+
+      // ─── SHAHSARA 4-PLAYER HOKM MULTIPLAYER ROOMS ───────────────────────────
+      case 'create_hokm_room': {
+        let shelemRules;
+        if (msg.gameType === 'shelem') {
+          try { shelemRules = Shelem.options(msg); }
+          catch (err) { return this.send(ws, { type: 'error', message: err.message }); }
+        }
+        this.leaveCurrentHokmRoom(ws);
+        const roomId = 'HK' + Math.random().toString(36).substring(2, 6).toUpperCase();
+        const password = (msg.password || '').trim();
+        const targetScore = shelemRules?.targetScore || ([1, 3, 5, 7].includes(msg.targetScore) ? msg.targetScore : 7);
+        const minLevel = Math.max(0, Math.min(500, parseInt(msg.minLevel, 10) || 0));
+        const roomName = (msg.roomName || `میز حکم ${user.displayName}`).trim().slice(0, 40);
+
+        const seats = [0, 1, 2, 3].map(idx => ({
+          seatIndex: idx,
+          userId: idx === 0 ? user.id : '',
+          displayName: idx === 0 ? user.displayName : '',
+          photoUrl: idx === 0 ? (user.photoUrl || '') : '',
+          avatarColor: idx === 0 ? (user.avatarColor || '#2563EB') : '#2563EB',
+          isBot: false,
+          isConnected: true,
+          botRoundsPlayed: 0,
+          isReady: idx === 0,
+          level: Math.max(1, (user.wins || 0) + 1),
+        }));
+
+        const room = {
+          id: roomId,
+          name: roomName,
+          hostId: user.id,
+          targetScore,
+          minLevel,
+          password: password || null,
+          chatEnabled: msg.chatEnabled !== false,
+          voiceEnabled: msg.voiceEnabled !== false,
+          status: 'waiting',
+          seats,
+          lastJoinOrder: 0,
+          shelemRules,
+          gameState: null,
+          createdAt: Date.now(),
+        };
+
+        this.hokmRooms.set(roomId, room);
+        client.currentHokmRoomId = roomId;
+
+        this.send(ws, {
+          type: 'hokm_room_joined',
+          room: this.serializeHokmRoom(room),
+          mySeat: 0,
+          quickStart: msg.quickStart === true,
+        });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'join_hokm_room': {
+        const roomId = (msg.roomId || '').trim().toUpperCase();
+        const room = this.hokmRooms.get(roomId);
+        if (!room) {
+          this.send(ws, { type: 'error', message: 'این میز حکم بسته شده است' });
+          return;
+        }
+        if (room.shelemRules && !client.supportsShelem) {
+          return this.send(ws, { type: 'error', message: 'برای بازی شلم نسخهٔ جدید باشگاه را نصب کنید.' });
+        }
+        if (room.password && room.password !== (msg.password || '').trim() && !room.seats.some(s => s.userId === user.id)) {
+          this.send(ws, { type: 'error', message: 'رمز میز خصوصی حکم نادرست است 🔒' });
+          return;
+        }
+
+        this.setHokmPresence(room, user.id, client.appActive !== false);
+        if (!this.hokmRooms.has(roomId)) return;
+        const existingSeat = room.seats.find(s => s.userId === user.id);
+        if (existingSeat) {
+          client.currentHokmRoomId = roomId;
+          this.send(ws, {
+            type: 'hokm_room_joined',
+            room: this.serializeHokmRoom(room),
+            mySeat: existingSeat.seatIndex,
+            gameState: room.gameState,
+          });
+          if (room.shelem) this.sendShelem(ws, room, existingSeat.seatIndex);
+          if (room.gameState) this.sendConcessionOffer(ws, room, existingSeat.seatIndex);
+          return;
+        }
+
+        if (room.gameState?.phase === 'GAME_OVER' || room.shelem?.result?.over || room.shelem?.phase === 'ended') {
+          this.send(ws, { type: 'error', message: 'بازی تمام شده است. چند لحظه دیگر وارد میز شوید.' });
+          return;
+        }
+        const preferred = typeof msg.preferredSeat === 'number' ? msg.preferredSeat : -1;
+        const emptySeat = preferred !== -1
+          ? room.seats.find(s => s.seatIndex === preferred && !s.userId)
+          : room.seats.find(s => !s.userId);
+
+        if (!emptySeat) {
+          this.send(ws, { type: 'error', message: 'این صندلی دیگر آزاد نیست.' });
+          return;
+        }
+
+        this.leaveCurrentHokmRoom(ws);
+        emptySeat.joinOrder = ++room.lastJoinOrder;
+        emptySeat.userId = user.id;
+        emptySeat.displayName = user.displayName;
+        emptySeat.photoUrl = user.photoUrl || '';
+        emptySeat.avatarColor = user.avatarColor || '#2563EB';
+        emptySeat.isBot = false;
+        emptySeat.isConnected = true;
+        emptySeat.isReady = true;
+        emptySeat.level = Math.max(1, (user.wins || 0) + 1);
+
+        if (room.shelem) this.resetShelemSeat(room, emptySeat.seatIndex);
+        if (room.gameState) this.replaceGameSeat(room, emptySeat);
+        client.currentHokmRoomId = roomId;
+
+        this.send(ws, {
+          type: 'hokm_room_joined',
+          room: this.serializeHokmRoom(room),
+          gameState: room.gameState,
+          mySeat: emptySeat.seatIndex,
+        });
+        this.broadcastHokmRoom(roomId, {
+          type: 'hokm_room_updated',
+          room: this.serializeHokmRoom(room),
+          notice: `${user.displayName} روی صندلی ${emptySeat.seatIndex + 1} نشست.`,
+        }, ws);
+        if (room.shelem) this.publishShelem(room);
+        if (room.gameState) {
+          this.broadcastHokmRoom(roomId, { type: 'hokm_state_sync', gameState: room.gameState }, ws);
+          this.broadcastConcessionFlags(room);
+        }
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'switch_hokm_seat': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        if (!room || room.status === 'playing') return;
+        const targetIdx = parseInt(msg.targetSeat, 10);
+        if (isNaN(targetIdx) || targetIdx < 0 || targetIdx > 3) return;
+        const currentSeat = room.seats.find(s => s.userId === user.id);
+        const targetSeat = room.seats[targetIdx];
+        if (!currentSeat || !targetSeat || targetSeat.userId) return;
+
+        targetSeat.joinOrder = currentSeat.joinOrder || 0;
+        targetSeat.isConnected = currentSeat.isConnected;
+        targetSeat.userId = currentSeat.userId;
+        targetSeat.displayName = currentSeat.displayName;
+        targetSeat.photoUrl = currentSeat.photoUrl;
+        targetSeat.avatarColor = currentSeat.avatarColor;
+        targetSeat.isReady = currentSeat.isReady;
+        targetSeat.level = currentSeat.level;
+
+        currentSeat.userId = '';
+        currentSeat.displayName = '';
+        currentSeat.photoUrl = '';
+        currentSeat.isReady = false;
+
+        this.send(ws, {
+          type: 'hokm_room_joined',
+          room: this.serializeHokmRoom(room),
+          mySeat: targetIdx,
+        });
+        this.broadcastHokmRoom(roomId, {
+          type: 'hokm_room_updated',
+          room: this.serializeHokmRoom(room),
+        }, ws);
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'toggle_hokm_ready': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        if (!room || room.status !== 'waiting') return;
+        const seat = room.seats.find(s => s.userId === user.id);
+        if (!seat) return;
+        seat.isReady = !seat.isReady;
+        this.broadcastHokmRoom(roomId, {
+          type: 'hokm_room_updated',
+          room: this.serializeHokmRoom(room),
+        });
+        break;
+      }
+
+      case 'share_hokm_room_to_lobby': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        if (!room) return;
+        const chatItem = {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          senderId: user.id,
+          senderName: user.displayName,
+          senderUsername: user.username,
+          senderPhotoUrl: user.photoUrl || '',
+          avatarColor: user.avatarColor,
+          text: `🃏 منتظر یار و حریف در میز «${room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
+          roomInvite: {
+            roomId: room.id,
+            gameTitle: room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
+            isPrivate: !!room.password,
+          },
+          timestamp: Date.now(),
+        };
+        this.publicMessages.push(chatItem);
+        if (this.publicMessages.length > 60) this.publicMessages.shift();
+        this.broadcastAll({ type: 'public_chat_message', message: chatItem });
+        this.send(ws, { type: 'toast', message: 'میز حکم در چت عمومی باشگاه به اشتراک گذاشته شد 📢' });
+        break;
+      }
+
+      case 'shelem_action': {
+        const room = this.hokmRooms.get(client.currentHokmRoomId);
+        const g = room?.shelem;
+        const seat = room?.seats.find(s => s.userId === user.id);
+        if (!g || !seat || msg.gameId !== g.id) return;
+        const isFlag = msg.action === 'white' || msg.action === 'red';
+        const sameRoundFlag = isFlag && msg.round === g.round && typeof msg.raised === 'boolean';
+        if (msg.version !== g.version && !sameRoundFlag) return this.sendShelem(ws, room, seat.seatIndex);
+        if (sameRoundFlag && g[msg.action].includes(seat.seatIndex) === msg.raised) {
+          return this.sendShelem(ws, room, seat.seatIndex);
+        }
+        try { Shelem.act(g, seat.seatIndex, msg); }
+        catch (err) { return this.send(ws, { type: 'error', message: err.message }); }
+        if (!isFlag) room.missed[seat.seatIndex] = 0;
+        this.publishShelem(room);
+        break;
+      }
+      case 'start_hokm_game': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        const game = msg.gameState;
+        if (!room || room.hostId !== user.id || room.status !== 'waiting') return;
+        if (room.shelemRules) {
+          if (room.seats.some(s => s.userId && !s.isReady)) return;
+          room.status = 'playing';
+          room.shelem = Shelem.start(room.shelemRules, room.seats.find(s => s.userId === user.id).seatIndex);
+          room.missed = [0,0,0,0];
+          this.publishShelem(room);
+          this.broadcastLobbyState();
+          return;
+        }
+        if (!game || game.roomId !== roomId || !Array.isArray(game.players)) return;
+        const canStart = room.seats.every(seat => {
+          const player = game.players.find(p => p.seatIndex === seat.seatIndex);
+          if (!player) return false;
+          return seat.userId ? seat.isReady && seat.userId === player.userId : player.isBot;
+        });
+        if (!canStart) {
+          this.send(ws, { type: 'error', message: 'برای شروع، همهٔ بازیکنان حاضر باید آماده باشند.' });
+          return;
+        }
+        game.matchId ||= require('node:crypto').randomUUID();
+        room.status = 'playing';
+        room.concededHand = -1;
+        room.concessionOffers = null;
+        room.gameState = game;
+        this.armHokmTurnGuard(room, game);
+        for (const seat of room.seats) {
+          if (seat.userId && seat.isConnected === false) this.setHokmPresence(room, seat.userId, false);
+        }
+        this.broadcastHokmRoom(roomId, {
+          type: 'hokm_game_started',
+          room: this.serializeHokmRoom(room),
+          gameState: game,
+        });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'hokm_state_sync': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        const game = msg.gameState;
+        if (room?.status !== 'playing' || !room.gameState || game?.roomId !== roomId) return;
+        if (room.turnGuard && Date.now() >= room.turnGuard.until) {
+          this.expireCardSeat(room, room.turnGuard.userId);
+          return;
+        }
+        const active = room.gameState;
+        if (active.phase === 'GAME_OVER' || (game.matchId && game.matchId !== active.matchId)) return;
+        const membersMatch = game.players?.length === active.players.length &&
+          active.players.every(p => game.players.some(n => p.seatIndex === n.seatIndex &&
+            p.userId === n.userId && p.isBot === n.isBot));
+        if (!membersMatch || game.adminSeatIndex !== active.adminSeatIndex ||
+            (game.rosterVersion != null && game.rosterVersion !== (active.rosterVersion || 0)) ||
+            (msg.baseVersion != null && msg.baseVersion !== active.stateVersion)) {
+          this.send(ws, { type: 'hokm_state_sync', gameState: active });
+          return;
+        }
+        game.rosterVersion = active.rosterVersion || 0;
+        if (game.gameResult?.reason === 'PLAYER_EXIT') {
+          this.removeHokmSeat(room, user.id);
+          return;
+        }
+        // Older clients omit the match ID when serializing updates.
+        if (active.matchId) game.matchId = active.matchId;
+        // A late tap or timeout must not reopen an already conceded hand.
+        if (game.lastHandResult?.conceded || game.handsPlayed < active.handsPlayed ||
+            (room.concededHand === active.handsPlayed && active.phase === 'HAND_COMPLETE' &&
+             !(game.phase === 'SELECTING_TRUMP' && game.handsPlayed === active.handsPlayed + 1 &&
+               game.teamScore?.every((score, i) => score === active.teamScore[i]) &&
+               game.hakemSeatIndex === active.hakemSeatIndex))) {
+          this.send(ws, { type: 'hokm_state_sync', gameState: active });
+          return;
+        }
+        if (game.phase === 'GAME_OVER' && game.gameResult?.reason === 'BOT_TIMEOUT') {
+          const loser = game.players.find(p => p.seatIndex === game.gameResult.loserSeatIndex);
+          const turn = active.phase === 'SELECTING_TRUMP' ? active.hakemSeatIndex : active.currentTurnSeatIndex;
+          if (loser && !loser.isBot && loser.seatIndex === turn && loser.botRoundsPlayed >= 20 &&
+              active.players[turn].botRoundsPlayed >= 19 &&
+              (user.id === loser.userId || user.id === active.players[active.adminSeatIndex].userId)) {
+            this.expireCardSeat(room, loser.userId);
+          } else this.send(ws, { type: 'hokm_state_sync', gameState: active });
+          return;
+        }
+        for (const p of game.players) p.isConnected = active.players[p.seatIndex].isConnected;
+        this.publishHokmGame(room, game, ws);
+        break;
+      }
+
+      case 'hokm_hand_offer':
+        this.handleHandOffer(this.hokmRooms.get(client.currentHokmRoomId), user.id, msg, ws);
+        break;
+
+      case 'hokm_table_chat': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        if (!room || !room.chatEnabled) return;
+        const text = (msg.text || '').trim().slice(0, 240);
+        if (!text) return;
+        const seat = room.seats.find(s => s.userId === user.id);
+        const seatIndex = seat ? seat.seatIndex : (msg.seatIndex || 0);
+        this.broadcastHokmRoom(roomId, {
+          type: 'hokm_table_chat_message',
+          message: {
+            id: Date.now().toString(36),
+            senderId: user.id,
+            senderName: user.displayName,
+            senderPhotoUrl: user.photoUrl || '',
+            avatarColor: user.avatarColor,
+            controller: seatIndex,
+            text,
+            timestamp: Date.now(),
+          },
+        });
+        break;
+      }
+
+      case 'leave_hokm_room': {
+        this.leaveCurrentHokmRoom(ws);
+        this.send(ws, { type: 'hokm_room_left' });
+        break;
+      }
+
+      case 'kick_hokm_player': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        if (!room || room.hostId !== user.id || room.status === 'playing') return;
+        const targetUserId = (msg.targetUserId || '').trim();
+        if (!targetUserId || targetUserId === user.id) return;
+
+        const seat = room.seats.find(s => s.userId === targetUserId);
+        if (!seat) return;
+        const kickedName = seat.displayName || 'بازیکن';
+        seat.userId = '';
+        seat.displayName = '';
+        seat.photoUrl = '';
+        seat.isReady = false;
+
+        // Clear currentHokmRoomId on kicked user's sockets & notify them
+        for (const [kWs, info] of this.clients) {
+          if (info && info.user && info.user.id === targetUserId && info.currentHokmRoomId === roomId) {
+            info.currentHokmRoomId = null;
+            this.send(kWs, {
+              type: 'hokm_room_closed',
+              message: 'شما توسط سازنده میز از اتاق اخراج شدید.',
+            });
+          }
+        }
+
+        this.broadcastHokmRoom(roomId, {
+          type: 'hokm_room_updated',
+          room: this.serializeHokmRoom(room),
+          notice: `${kickedName} توسط مدیر میز اخراج شد.`,
+        });
+        this.broadcastLobbyState();
+        break;
+      }
+
+      case 'invite_friend_hokm': {
+        const roomId = client.currentHokmRoomId;
+        const room = this.hokmRooms.get(roomId);
+        if (!room || !msg.targetUserId) return;
+        this.notifyUser(msg.targetUserId, {
+          type: 'hokm_room_invitation',
+          fromUser: user,
+          room: this.serializeHokmRoom(room),
+          password: room.password || '',
+        });
+        this.send(ws, { type: 'toast', message: 'دعوت‌نامه میز حکم برای دوست شما ارسال شد 📨' });
+        break;
+      }
+
+      case 'private_chat': {
+        const targetUserId = (msg.targetUserId || '').trim();
+        const text = (msg.text || '').trim().slice(0, 400);
+        if (!targetUserId || !text) return;
+        const dm = {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          senderId: user.id,
+          senderName: user.displayName,
+          senderPhotoUrl: user.photoUrl || '',
+          avatarColor: user.avatarColor,
+          targetUserId,
+          text,
+          timestamp: Date.now(),
+        };
+        const key = this.getPairKey(user.id, targetUserId);
+        if (!this.privateMessages.has(key)) {
+          this.privateMessages.set(key, []);
+        }
+        const list = this.privateMessages.get(key);
+        list.push(dm);
+        if (list.length > 80) list.shift();
+
+        this.sendToUser(user.id, { type: 'private_chat_message', message: dm });
+        if (targetUserId !== user.id) {
+          this.notifyUser(targetUserId, { type: 'private_chat_message', message: dm });
+        }
+        break;
+      }
+    }
+  }
+
+  leaveCurrentRoom(ws, broadcast = true) {
+    const client = this.clients.get(ws);
+    if (!client || !client.currentRoomId) return;
+    const roomId = client.currentRoomId;
+    client.currentRoomId = null;
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+
+    const userId = client.user.id;
+    if (room.hostId === userId) {
+      // Host left -> notify guest and close room (or promote guest)
+      this.broadcastRoom(roomId, {
+        type: 'room_closed',
+        message: 'میزبان اتاق را ترک کرد و میز بسته شد.',
+      }, ws);
+      for (const [, info] of this.clients) {
+        if (info.currentRoomId === roomId) {
+          info.currentRoomId = null;
+        }
+      }
+      this.rooms.delete(roomId);
+    } else if (room.seat2 && room.seat2.id === userId) {
+      room.seat2 = null;
+      room.status = 'waiting';
+      this.broadcastRoom(roomId, {
+        type: 'room_updated',
+        room: this.serializeRoom(room),
+        notice: `${client.user.displayName} صندلی ۲ را ترک کرد.`,
+      }, ws);
+    }
+
+    if (broadcast) {
+      this.broadcastLobbyState();
+    }
+  }
+
+  resetShelemSeat(room, index) {
+    room.shelem.red = room.shelem.red.filter(i => i !== index);
+    room.shelem.white = room.shelem.white.filter(i => i !== index);
+    room.shelem.version++;
+    room.missed[index] = 0;
+  }
+
+  sendShelem(ws, room, seat) {
+    this.send(ws, { type: 'shelem_state', room: this.serializeHokmRoom(room), mySeat: seat,
+      state: { ...Shelem.view(room.shelem, seat), missed: [...room.missed],
+        turnTimeoutMs: room.shelemClock?.duration, turnRemainingMs: Math.max(0,(room.shelemClock?.until || 0)-Date.now()) } });
+  }
+
+  publishShelem(room) {
+    const g = room.shelem;
+    g.idleRed = room.missed.flatMap((missed,seat) => missed >= 10 ? [seat] : []);
+    const turnSeat = room.seats[g.turn];
+    const whiteBot = g.white.map(i => (i + 2) % 4).find(i => !room.seats[i].userId && !g.white.includes(i));
+    const reply = ['play','trick'].includes(g.phase) && whiteBot !== undefined;
+    const clockKey = [g.id, g.round, g.phase, g.turn, g.bid, g.table.length, g.tricks.join(','), turnSeat.userId, turnSeat.isConnected].join('/');
+    if (room.shelemClock?.key !== clockKey) {
+      const missed = room.missed[g.turn];
+      const away = missed > 0 || !turnSeat.isConnected;
+      const base = missed >= 10 || (away && g.red.includes(g.turn)) ? 2000 : away ? 3000 : 7000;
+      const duration = !turnSeat.userId ? 800 : base + (g.phase === 'bid' ? 8000 : g.phase === 'exchange' ? 13000 : 0);
+      room.shelemClock = { key: clockKey, duration, until: Date.now() + duration };
+    }
+    for (const [ws, client] of this.clients) {
+      if (client.currentHokmRoomId !== room.id) continue;
+      const seat = room.seats.find(s => s.userId === client.user.id);
+      if (seat) this.sendShelem(ws, room, seat.seatIndex);
+    }
+    const key = clockKey + '/' + (reply ? whiteBot : '');
+    if (room.shelemTimerKey === key) return;
+    clearTimeout(room.shelemTimer);
+    room.shelemTimerKey = key;
+    const delay = g.phase === 'result' ? 3500 : g.phase === 'ended' ? 50 : reply || g.phase === 'trick' ? 1100 :
+      Math.max(0,room.shelemClock.until-Date.now());
+    room.shelemTimer = setTimeout(() => {
+      if (this.hokmRooms.get(room.id) !== room || room.shelem !== g || room.shelemTimerKey !== key) return;
+      room.shelemTimerKey = null;
+      if (g.phase === 'ended' || g.result?.over) {
+        room.shelem = null;
+        room.status = 'waiting';
+        for (const s of room.seats) s.isReady = false;
+        this.broadcastHokmRoom(room.id, { type: 'hokm_room_updated', room: this.serializeHokmRoom(room) });
+        this.broadcastLobbyState();
+        return;
+      }
+      if (reply) Shelem.act(g, whiteBot, { action: 'white' });
+      else if (g.phase === 'trick') { Shelem.collect(g); g.version++; }
+      else if (g.phase === 'result') { Shelem.deal(g, Shelem.nextSeat(g.opener)); g.version++; }
+      else {
+        if (turnSeat.userId && ++room.missed[g.turn] >= 20) return this.expireCardSeat(room, turnSeat.userId);
+        Shelem.act(g, g.turn, Shelem.bot(g));
+      }
+      this.publishShelem(room);
+    }, delay);
+    if (g.phase === 'result') this.broadcastLobbyState();
+  }
+
+  publishHokmGame(room, game, excludeWs = null) {
+    if (room.gameState?.handsPlayed !== game.handsPlayed ||
+        !['SELECTING_TRUMP', 'PLAYING', 'TRICK_COMPLETE'].includes(game.phase)) room.concessionOffers = null;
+    const scoreChanged = game.teamScore?.some((n, i) => n !== room.gameState?.teamScore?.[i]);
+    room.gameState = game;
+    if (scoreChanged) this.broadcastLobbyState();
+    this.broadcastHokmRoom(room.id, { type: 'hokm_state_sync', gameState: game }, excludeWs);
+    if (game.phase !== 'GAME_OVER') {
+      this.armHokmTurnGuard(room, game);
+      return;
+    }
+    if (room.turnGuard) clearTimeout(room.turnGuard.timer);
+    room.turnGuard = null;
+    const returnToSeats = () => {
+      if (this.hokmRooms.get(room.id) !== room || room.gameState !== game) return;
+      room.status = 'waiting';
+      room.gameState = null;
+      for (const seat of room.seats) seat.isReady = false;
+      this.broadcastHokmRoom(room.id, { type: 'hokm_room_updated', room: this.serializeHokmRoom(room) });
+      this.broadcastLobbyState();
+    };
+    if (game.gameResult?.reason === 'SCORE_REACHED') setTimeout(returnToSeats, 3800);
+    else returnToSeats();
+  }
+
+  replaceGameSeat(room, seat) {
+    const game = room.gameState;
+    const index = seat.seatIndex;
+    game.players[index] = seat.userId ? { ...seat, botRoundsPlayed: 0 } : {
+      ...seat, userId: `bot_${room.id}_${index}`, displayName: 'ربات', isBot: true,
+      isReady: true, isConnected: true, botRoundsPlayed: 0
+    };
+    game.voteEndSeats = (game.voteEndSeats || []).filter(i => i !== index);
+    const team = index % 2;
+    const offer = room.concessionOffers?.[team];
+    if (offer?.seat === index) room.concessionOffers[team] = null;
+    else if (offer && !seat.userId) this.scheduleBotHandOffer(room, team, offer);
+    game.rosterVersion = (game.rosterVersion || 0) + 1;
+    this.selectHokmDriver(room);
+    this.armHokmTurnGuard(room, game);
+  }
+
+  selectHokmDriver(room) {
+    const game = room.gameState;
+    if (!game || game.phase === 'GAME_OVER') return;
+    const current = room.seats[game.adminSeatIndex];
+    if (current?.userId && current.isConnected) return;
+    const next = room.seats.find(s => s.userId && s.isConnected) || room.seats.find(s => s.userId);
+    if (next && next.seatIndex !== game.adminSeatIndex) {
+      game.adminSeatIndex = next.seatIndex;
+      game.rosterVersion = (game.rosterVersion || 0) + 1;
+    }
+  }
+
+  earliestCardPlayer(room, excludeId) {
+    return room.seats.filter(s => s.userId && s.userId !== excludeId && this.hasHokmSocket(s.userId, room.id, true))
+      .sort((a,b) => (a.joinOrder || 0) - (b.joinOrder || 0))[0];
+  }
+
+  expireCardSeat(room, userId) {
+    const seat = room.seats.find(s => s.userId === userId);
+    if (!seat || this.hokmRooms.get(room.id) !== room) return;
+    this.removeHokmSeat(room, userId, null, !seat.isConnected && room.status === 'playing');
+  }
+
+  removeHokmSeat(room, userId, leavingSocket = null, endMatch = false) {
+    const seat = room.seats.find(s => s.userId === userId);
+    if (!seat) return;
+    const name = seat.displayName;
+    const playing = room.status === 'playing' && room.gameState?.phase !== 'GAME_OVER' && !room.shelem?.result?.over && room.shelem?.phase !== 'ended';
+    clearTimeout(room.absences?.get(userId)?.timer);
+    room.absences?.delete(userId);
+    Object.assign(seat, { userId: '', displayName: '', photoUrl: '', isBot: false,
+      isReady: false, isConnected: false, botRoundsPlayed: 0, level: 1 });
+    if (playing) {
+      User.findByIdAndUpdate(userId, { $inc: { hokmPoints: -1 } }, { new: true }).select('hokmPoints').lean().exec()
+        .then(updated => {
+          if (updated) this.sendToUser(userId, { type: 'hokm_points', points: updated.hokmPoints });
+        })
+        .catch(err => console.error('Failed to record Hokm departure', err.message));
+    }
+    for (const [ws, info] of this.clients) {
+      if (info.currentHokmRoomId !== room.id || info.user.id !== userId) continue;
+      info.currentHokmRoomId = null;
+      if (ws !== leavingSocket) this.send(ws, { type: 'hokm_room_closed', message: 'صندلی شما در میز آزاد شد.' });
+    }
+    if (endMatch) {
+      clearTimeout(room.turnGuard?.timer);
+      clearTimeout(room.shelemTimer);
+      room.turnGuard = room.shelem = room.shelemTimerKey = room.shelemClock = room.gameState = null;
+      room.concessionOffers = null;
+      room.status = 'waiting';
+      for (const other of room.seats) other.isReady = false;
+    }
+    const next = this.earliestCardPlayer(room, userId) || room.seats.find(s => s.userId);
+    if (next && !this.hasHokmSocket(next.userId, room.id, true) && room.seats.filter(s => s.userId).length === 1 && room.absences?.has(next.userId)) {
+      this.removeHokmSeat(room, next.userId);
+      return;
+    }
+    if (!next) {
+      clearTimeout(room.turnGuard?.timer);
+      clearTimeout(room.shelemTimer);
+      this.hokmRooms.delete(room.id);
+    } else {
+      if (room.hostId === userId) room.hostId = next.userId;
+      if (playing && room.gameState) this.replaceGameSeat(room, seat);
+      if (room.shelem) this.resetShelemSeat(room, seat.seatIndex);
+      this.broadcastHokmRoom(room.id, { type: 'hokm_room_updated', room: this.serializeHokmRoom(room),
+        notice: endMatch ? `مهلت بازگشت ${name} تمام شد و بازی پایان یافت.` : `${name} میز را ترک کرد.` });
+      if (room.shelem) this.publishShelem(room);
+      if (playing && room.gameState) {
+        this.broadcastHokmRoom(room.id, { type: 'hokm_state_sync', gameState: room.gameState });
+        this.broadcastConcessionFlags(room);
+      }
+    }
+    this.broadcastLobbyState();
+  }
+
+  hasHokmSocket(userId, roomId, includeBackground = false) {
+    for (const ws of this.userSockets.get(userId) || []) {
+      const info = this.clients.get(ws);
+      if (info?.currentHokmRoomId === roomId && (includeBackground || info.appActive !== false)) return true;
+    }
+    return false;
+  }
+
+  armHokmTurnGuard(room, game) {
+    const turn = game.phase === 'SELECTING_TRUMP' ? game.hakemSeatIndex : game.currentTurnSeatIndex;
+    const player = game.players.find(p => p.seatIndex === turn);
+    if (!player) return;
+    const needsHuman = ['PLAYING', 'SELECTING_TRUMP'].includes(game.phase) && !player.isBot;
+    const userId = needsHuman ? player.userId : game.players[game.adminSeatIndex]?.userId || room.hostId;
+    const key = [userId, game.matchId, game.handsPlayed, game.phase, turn, game.completedTricks?.length, game.currentTrickPlays?.length].join('/');
+    if (room.turnGuard?.key === key) return;
+    if (room.turnGuard) clearTimeout(room.turnGuard.timer);
+    const guard = { key, userId, until: Date.now() + HOKM_ABSENCE_MS };
+    room.turnGuard = guard;
+    guard.timer = setTimeout(() => {
+      if (this.hokmRooms.get(room.id) === room && room.turnGuard === guard) this.expireCardSeat(room, userId);
+    }, HOKM_ABSENCE_MS);
+  }
+
+  updateHokmPresence(room, userId, active) {
+    this.setHokmPresence(room, userId, active);
+    if (this.hokmRooms.get(room.id) !== room) return;
+    if (room.shelem && this.hokmRooms.has(room.id)) this.publishShelem(room);
+    if (!room.seats.some(s => s.userId === userId)) return;
+    this.broadcastHokmRoom(room.id, { type: 'hokm_room_updated', room: this.serializeHokmRoom(room) });
+    if (room.gameState) {
+      this.broadcastHokmRoom(room.id, { type: 'hokm_state_sync', gameState: room.gameState });
+    }
+  }
+
+  setHokmPresence(room, userId, active) {
+    if (room.turnGuard && Date.now() >= room.turnGuard.until) this.expireCardSeat(room, room.turnGuard.userId);
+    const seat = room.seats.find(s => s.userId === userId);
+    if (!seat) return;
+    const entry = room.absences?.get(userId);
+    if (entry && Date.now() >= entry.until) {
+      this.expireCardSeat(room, userId);
+      return;
+    }
+    if (!active && room.status === 'playing' && !room.seats.some(s => s.userId && s.userId !== userId)) {
+      this.removeHokmSeat(room, userId);
+      return;
+    }
+    seat.isConnected = active;
+    if (room.gameState && room.gameState.phase !== 'GAME_OVER') {
+      room.gameState.players[seat.seatIndex].isConnected = active;
+      this.selectHokmDriver(room);
+      this.armHokmTurnGuard(room, room.gameState);
+    }
+    room.absences ||= new Map();
+    if (active && entry) {
+      clearTimeout(entry.timer);
+      room.absences.delete(userId);
+    } else if (!active && !entry) {
+      const grace = HOKM_ABSENCE_MS;
+      const absence = { until: Date.now() + grace };
+      room.absences.set(userId, absence);
+      absence.timer = setTimeout(() => {
+        if (this.hokmRooms.get(room.id) === room && room.absences.get(userId) === absence) this.expireCardSeat(room, userId);
+      }, grace);
+    }
+  }
+
+  sendConcessionOffer(ws, room, seatIndex) {
+    const offers = room.concessionOffers || [];
+    const ownTeamOffer = offers[seatIndex % 2];
+    this.send(ws, { type: 'hokm_hand_offer', roomId: room.id, matchId: room.gameState.matchId,
+      hand: room.gameState.handsPlayed, flagSeats: offers.filter(Boolean).map(offer => offer.seat),
+      seat: ownTeamOffer?.seat ?? -1, offerId: ownTeamOffer?.id ?? 0 });
+  }
+
+  broadcastConcessionFlags(room) {
+    for (const [ws, client] of this.clients) {
+      if (client.currentHokmRoomId !== room.id) continue;
+      const seat = room.seats.find(s => s.userId === client.user.id);
+      if (seat) this.sendConcessionOffer(ws, room, seat.seatIndex);
+    }
+  }
+
+  handleHandOffer(room, userId, msg, ws) {
+    const game = room?.gameState;
+    if (!game || !['SELECTING_TRUMP', 'PLAYING', 'TRICK_COMPLETE'].includes(game.phase) || msg.roomId !== room.id ||
+        msg.matchId !== game.matchId || msg.hand !== game.handsPlayed) return;
+    const seat = room.seats.find(s => s.userId === userId)?.seatIndex;
+    if (seat == null) return;
+    const team = seat % 2;
+    room.concessionOffers ||= [null, null];
+    const pending = room.concessionOffers[team];
+    if (msg.action === 'offer' && !pending) {
+      room.offerSerial = (room.offerSerial || 0) + 1;
+      const offer = { seat, id: room.offerSerial };
+      room.concessionOffers[team] = offer;
+      this.broadcastConcessionFlags(room);
+      this.scheduleBotHandOffer(room, team, offer);
+      return;
+    }
+    if (!pending) return this.sendConcessionOffer(ws, room, seat);
+    if (msg.action === 'cancel' && (msg.offerId === pending.id || (seat === pending.seat && msg.offerId === 0))) {
+      room.concessionOffers[team] = null;
+      this.broadcastConcessionFlags(room);
+      return;
+    }
+    // Both players can raise their own flag before either receives the other's update.
+    if (seat !== (pending.seat + 2) % 4 ||
+        !(msg.action === 'offer' || (msg.action === 'accept' && msg.offerId === pending.id))) return this.sendConcessionOffer(ws, room, seat);
+    this.finishConcededHand(room, team);
+  }
+
+  scheduleBotHandOffer(room, team, offer) {
+    const partner = (offer.seat + 2) % 4;
+    if (!room.gameState.players[partner]?.isBot) return;
+    setTimeout(() => {
+      if (this.hokmRooms.get(room.id) === room && room.concessionOffers?.[team] === offer &&
+          room.gameState?.players[partner]?.isBot && !room.seats[partner].userId) {
+        this.finishConcededHand(room, team);
+      }
+    }, 1200);
+  }
+
+  finishConcededHand(room, team) {
+    const game = room.gameState;
+    const winner = 1 - team;
+    const tricks = [...game.teamTricksThisHand];
+    tricks[winner] = 7;
+    const score = [...game.teamScore];
+    score[winner] += 1;
+    const hakem = game.hakemSeatIndex % 2 === winner ? game.hakemSeatIndex : (game.hakemSeatIndex + 3) % 4;
+    const over = score[winner] >= game.targetScore;
+    room.concededHand = game.handsPlayed;
+    this.publishHokmGame(room, { ...game, currentTrickPlays: [], teamScore: score, teamTricksThisHand: tricks,
+      phase: over ? 'GAME_OVER' : 'HAND_COMPLETE', hakemSeatIndex: hakem, stateVersion: Date.now(),
+      lastHandResult: { winnerTeamIndex: winner, teamTricks0: tricks[0], teamTricks1: tricks[1],
+        isKoot: false, isHakemKoot: false, pointsAwarded: 1, newHakemSeatIndex: hakem, conceded: true },
+      gameResult: over ? { winnerTeamIndex: winner, finalScore: score, reason: 'SCORE_REACHED' } : null });
+  }
+
+  leaveCurrentHokmRoom(ws) {
+    const client = this.clients.get(ws);
+    if (!client || !client.currentHokmRoomId) return;
+    const room = this.hokmRooms.get(client.currentHokmRoomId);
+    if (room) this.removeHokmSeat(room, client.user.id, ws);
+    client.currentHokmRoomId = null;
+  }
+
+  removeDisconnectedRetroSeat(room, userId) {
+    if (this.rooms.get(room.id) !== room) return;
+    const remaining = [room.seat1, room.seat2].find(s => s && s.id !== userId &&
+      [...(this.userSockets.get(s.id) || [])].some(ws => this.clients.get(ws)?.currentRoomId === room.id));
+    if (remaining) {
+      room.seat1 = { ...remaining, controller: 1 };
+      room.hostId = remaining.id;
+      room.seat2 = null;
+      room.status = 'waiting';
+      room.solo = false;
+      delete room.nardState;
+      this.broadcastRoom(room.id, { type: 'room_updated', room: this.serializeRoom(room),
+        notice: 'صندلی بازیکن قطع‌شده آزاد شد.' });
+    } else {
+      this.broadcastRoom(room.id, { type: 'room_closed', message: 'میز بسته شد.' });
+      this.rooms.delete(room.id);
+    }
+    for (const info of this.clients.values()) {
+      if (info.currentRoomId === room.id && info.user.id !== remaining?.id) info.currentRoomId = null;
+    }
+    for (const [id, pending] of this.disconnectTimers) {
+      if (pending.roomId === room.id) { clearTimeout(pending.timer); this.disconnectTimers.delete(id); }
+    }
+    this.broadcastLobbyState();
+  }
+
+  allowRetroReconnect(room, userId) {
+    if (room.seat2?.id === userId) this.sendSegaPeer(room, room.seat1.id, { type: 'remote_pad_input', controller: 2, mask: 0 });
+    if (this.disconnectTimers.get(userId)?.roomId === room.id) return;
+    const pending = { roomId: room.id, until: Date.now() + 60000 };
+    pending.expire = () => {
+      if (this.disconnectTimers.get(userId) !== pending) return;
+      this.disconnectTimers.delete(userId);
+      if (room.seat1?.id === userId || room.seat2?.id === userId) this.removeDisconnectedRetroSeat(room, userId);
+    };
+    this.disconnectTimers.set(userId, pending);
+    pending.timer = setTimeout(pending.expire, 60000);
+  }
+
+  onClose(ws) {
+    const client = this.clients.get(ws);
+    if (client) {
+      const userId = client.user.id;
+      const segaRoomId = client.currentRoomId;
+      const hokmRoomId = client.currentHokmRoomId;
+
+      const set = this.userSockets.get(userId);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) {
+          this.userSockets.delete(userId);
+        }
+      }
+      this.clients.delete(ws);
+      client.voice?.close();
+      client.voice = null;
+
+      if (!this.userSockets.has(userId)) this.backgammon?.disconnected(userId);
+      const others = [...(this.userSockets.get(userId) || [])].map(socket => this.clients.get(socket));
+      const cardRoom = this.hokmRooms.get(hokmRoomId);
+      if (cardRoom && !others.some(c => c?.currentHokmRoomId === hokmRoomId)) {
+        if (cardRoom.status === 'waiting') this.removeHokmSeat(cardRoom, userId);
+        else {
+          const successor = this.earliestCardPlayer(cardRoom, userId);
+          if (successor && cardRoom.hostId === userId) cardRoom.hostId = successor.userId;
+          this.updateHokmPresence(cardRoom, userId, false);
+        }
+      }
+      if (cardRoom && others.some(c => c?.currentHokmRoomId === hokmRoomId) && !this.hasHokmSocket(userId, hokmRoomId)) {
+        this.updateHokmPresence(cardRoom, userId, false);
+      }
+      const room = this.rooms.get(segaRoomId);
+      if (room && !others.some(c => c?.currentRoomId === segaRoomId)) {
+        if (room.status !== 'playing' || !room.seat2) this.removeDisconnectedRetroSeat(room, userId);
+        else this.allowRetroReconnect(room, userId);
+      }
+      this.broadcastLobbyState();
+    }
+  }
+}
+
+module.exports = WsHub;
