@@ -1,0 +1,71 @@
+name: Retro Android Release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      - name: Build unsigned release
+        run: |
+          test ! -e signing.properties
+          ./gradlew --no-daemon :app:assembleRelease --console=plain
+      - name: Read APK version
+        id: apk
+        working-directory: app/build/outputs/apk/release
+        run: |
+          test -s app-release-unsigned.apk
+          version=$(jq -er '.elements[0] | .versionName + "-" + (.versionCode | tostring)' output-metadata.json)
+          [[ "$version" =~ ^[0-9][0-9A-Za-z._-]*-[0-9]+$ ]]
+          echo "name=retro-release-$version" >> "$GITHUB_OUTPUT"
+      - name: Sign with original release key
+        env:
+          STORE: ${{ secrets.RETRO_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RETRO_RELEASE_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.RETRO_RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RETRO_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$STORE" && -n "$STORE_PASS" && -n "$ALIAS" && -n "$KEY_PASS" ]]
+          key=$(mktemp "$RUNNER_TEMP/retro-key.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | tr -d '[:space:]' | base64 -d > "$key"
+          unset STORE
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" \
+            --ks-key-alias "$ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS \
+            --out "${{ steps.apk.outputs.name }}.apk" \
+            app/build/outputs/apk/release/app-release-unsigned.apk >/dev/null 2>&1 || {
+              echo "::error::Release signing failed. Check keystore, alias and passwords."
+              exit 1
+            }
+      - name: Verify signature and ARM64 libraries
+        run: |
+          apk="${{ steps.apk.outputs.name }}.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          for lib in libsegaclub libretro libfceum libsnes9; do
+            unzip -tq "$apk" "lib/arm64-v8a/$lib.so"
+          done
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.apk.outputs.name }}.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
