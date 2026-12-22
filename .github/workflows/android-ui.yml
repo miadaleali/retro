@@ -1,0 +1,51 @@
+name: Retro UI tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/android-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retro-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      - name: فعال‌سازی KVM روی اجراگر
+        run: sudo chmod 666 /dev/kvm
+      - name: تست رابط کاربری با صفحه‌کلید مجازی
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            ./gradlew :app:connectedDebugAndroidTest --stacktrace --console=plain
+      - name: ذخیره گزارش تست‌های ناموفق
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            app/build/reports/androidTests/
+          if-no-files-found: ignore
+          retention-days: 5

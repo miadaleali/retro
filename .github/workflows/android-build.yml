@@ -1,0 +1,79 @@
+name: Retro Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/android-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retro-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: تست سرور و بازی شبکه‌ای
+        run: node --test server/test/*.test.cjs tools/sega/netplay.test.cjs
+      - name: بارگذاری کلید ثابت آزمایشی
+        env:
+          SIGNING: ${{ secrets.RETRO_DEBUG_SIGNING }}
+        run: |
+          set -eu
+          umask 077
+          [[ "$SIGNING" == *:* ]] || { echo "::error::RETRO_DEBUG_SIGNING تنظیم نشده است"; exit 1; }
+          password=${SIGNING%%:*}
+          [[ "$password" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          echo "::add-mask::$password"
+          printf '%s' "${SIGNING#*:}" | base64 -d > "$RUNNER_TEMP/retro.p12"
+          printf '%s\n' "storeFile=$RUNNER_TEMP/retro.p12" "storePassword=$password" \
+            'keyAlias=retrodebug' "keyPassword=$password" > signing.properties
+      - name: تست واحد و ساخت نسخه آزمایشی
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace --console=plain
+      - name: پاک‌سازی اطلاعات امضا
+        if: always()
+        run: rm -f signing.properties "$RUNNER_TEMP/retro.p12"
+      - name: خواندن نسخه از خروجی واقعی و بررسی کتابخانه‌ها
+        id: apk
+        working-directory: app/build/outputs/apk/debug
+        run: |
+          version=$(jq -er '.elements[0].versionName' output-metadata.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app-debug.apk
+          sha256sum app-debug.apk
+          for lib in libsegaclub libretro libfceum libsnes9; do
+            unzip -tq app-debug.apk "lib/arm64-v8a/$lib.so"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retro-debug-${{ steps.apk.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: ذخیره گزارش تست‌های ناموفق
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 5
