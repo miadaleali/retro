@@ -47,3 +47,6 @@ __pycache__/
 *.pyc
 .DS_Store
 .codex/
+
+# Downloaded CI artifacts
+/releases/
