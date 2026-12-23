@@ -71,8 +71,8 @@ internal fun parseRetroCatalog(payload: JSONObject): List<SegaGame>? {
 
 internal fun parseGame(o: JSONObject) = SegaGame(
     id = o.optString("id", "umk3"),
-    title = o.optString("title", "Ultimate Mortal Kombat 3"),
-    titleFa = o.optString("titleFa", "مورتال کامبت ۳"),
+    title = o.optString("title").ifBlank { o.optString("titleFa").ifBlank { o.optString("id") } },
+    titleFa = o.optString("titleFa").ifBlank { o.optString("title").ifBlank { o.optString("id") } },
     genre = o.optString("genre", "اکشن"),
     players = o.optString("players", "2 نفره"),
     romUrl = o.optString("romUrl"),

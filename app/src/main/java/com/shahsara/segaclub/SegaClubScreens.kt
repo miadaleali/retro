@@ -1204,14 +1204,18 @@ fun SegaLobbyScreen(controller: SegaAppController) {
     var roomPasswordInput by remember { mutableStateOf("") }
     var publicChatInput by rememberSaveable { mutableStateOf("") }
 
-    var chatSelected by rememberSaveable { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = chatSelected) { chatSelected = false }
-
     var tab by rememberSaveable(console.key) { mutableIntStateOf(0) }
     var pickedGame by remember(console) { mutableStateOf<SegaGame?>(null) }
-    val libraryEnabled = console == RetroConsole.SEGA
+    val sega = console == RetroConsole.SEGA
+    val tabs = if (sega) listOf("اتاق‌ها", "بازی‌ها", "تاریخچه", "گفت‌وگو")
+               else listOf("اتاق‌ها", "بازی‌ها", "گفت‌وگو")
+    val chatSelected = tab == tabs.lastIndex
+    androidx.activity.compose.BackHandler(enabled = tab != 0) { tab = 0 }
     fun openCreate() {
-        if (libraryEnabled) tab = 1 else showCreateRoomDialog = true
+        if (sega) tab = 1 else {
+            pickedGame = null
+            showCreateRoomDialog = true
+        }
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -1222,28 +1226,31 @@ fun SegaLobbyScreen(controller: SegaAppController) {
                 .padding(SegaDimens.md),
             verticalArrangement = Arrangement.spacedBy(SegaDimens.sm)
         ) {
-            if (!WindowInsets.isImeVisible || !(chatSelected || tab == 3)) LobbyMarquee(false, segaRooms.size, controller.onlineUsers.size, consoleTitle = console.titleFa,
+            if (!WindowInsets.isImeVisible || tab == 0) LobbyMarquee(false, segaRooms.size, controller.onlineUsers.size, consoleTitle = console.titleFa,
                 back = { controller.currentScreen = AppScreen.CONSOLE_HUB }, create = ::openCreate)
-            if (libraryEnabled) {
-                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("اتاق‌ها", "بازی‌ها", "تاریخچه", "گفت‌وگو").forEachIndexed { index, label ->
-                        Box(Modifier.weight(1f).height(44.dp).arcadeTab(index == tab) { tab = index },
-                            contentAlignment = Alignment.Center) {
-                            Text(label, fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.Bold,
-                                color = if (tab == index) Color.White else SegaColors.TextSecondary)
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                tabs.forEachIndexed { index, label ->
+                    Box(Modifier.weight(1f).height(44.dp).arcadeTab(index == tab) { tab = index },
+                        contentAlignment = Alignment.Center) {
+                        Text(label, fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.Bold,
+                            color = if (tab == index) Color.White else SegaColors.TextSecondary)
+                    }
+                }
+            }
+            if (tab != 0 && !chatSelected) {
+                key(console) {
+                    CartridgeLibrary(controller, history = tab == 2) { game ->
+                        fun openRoom() {
+                            pickedGame = game
+                            showCreateRoomDialog = true
                         }
+                        if (sega) controller.prepareGame(game) {
+                            controller.rememberCartridge(game)
+                            openRoom()
+                        } else openRoom()
                     }
                 }
-            } else ClubNavigation(chatSelected, { chatSelected = it }, libraryLabel = "اتاق‌ها")
-            if (libraryEnabled && tab in 1..2) {
-                CartridgeLibrary(controller, history = tab == 2) { game ->
-                    controller.prepareGame(game) {
-                        controller.rememberCartridge(game)
-                        pickedGame = game
-                        showCreateRoomDialog = true
-                    }
-                }
-            } else if (if (libraryEnabled) tab == 3 else chatSelected) {
+            } else if (chatSelected) {
                 ClubChatPanel(controller, Modifier.weight(1f), publicChatInput, { publicChatInput = it }) { controller.joinRoom(it) }
             } else {
                 SegaSurfaceCard(
@@ -1528,9 +1535,12 @@ fun CreateRoomDialog(
         }
     }
     val games = sessionGames.ifEmpty { fetched.orEmpty().filter { it.console == console } }
-    var selectedGame by remember(games) {
+    var query by rememberSaveable(console.key) { mutableStateOf("") }
+    val index = remember(games) { games.map(::SearchableGame) }
+    val visibleGames = remember(index, query) { index.filterGames(query, false) }
+    var selectedGame by remember(visibleGames) {
         mutableStateOf(
-            games.find { it.id == controller.savedSegaGameId } ?: games.firstOrNull()
+            visibleGames.find { it.id == controller.savedSegaGameId } ?: visibleGames.firstOrNull()
         )
     }
     var roomName by remember { mutableStateOf("میز ${controller.currentUser?.displayName ?: "سگا"}") }
@@ -1565,8 +1575,12 @@ fun CreateRoomDialog(
             if (finished) SegaOutlinedButton(text = "تلاش دوباره", icon = Icons.Default.Refresh,
                 onClick = { attempt++; controller.retrySession() })
         }
+        if (fixedGame == null && games.isNotEmpty()) {
+            SegaTextField(query, { query = it }, "جست‌وجوی بازی", Modifier.fillMaxWidth())
+            if (visibleGames.isEmpty()) Text("بازی‌ای پیدا نشد.", style = SegaTypography.Caption)
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(games, key = { it.id }) { game ->
+            items(visibleGames, key = { it.id }) { game ->
                 val selected = selectedGame?.id == game.id
                 val accent = if (selected) SegaColors.SegaBlueGlow else SegaColors.BorderStrong
                 Column(

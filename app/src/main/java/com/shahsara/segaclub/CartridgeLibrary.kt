@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,56 +34,100 @@ private val covers = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
 
 @Composable
 internal fun CartridgeLibrary(controller: SegaAppController, history: Boolean, pick: (SegaGame) -> Unit) {
-    val games = remember { mutableStateListOf<SegaGame>() }
+    val console = controller.retroConsole
+    val sega = console == RetroConsole.SEGA
+    val games = remember { mutableStateListOf<SearchableGame>() }
     var next by remember { mutableStateOf<Int?>(0) }
+    var requested by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf(false) }
     var limited by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    val recent = if (history) controller.recentCartridges() else emptyList()
-    val shown = if (history) recent else games
-    key(history) {
-        LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!history && limited) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("فهرست کامل سرور در دسترس نیست. فقط ${games.size} بازی اولیه نمایش داده می‌شود.",
-                            style = SegaTypography.Body)
-                        SegaOutlinedButton("تلاش دوباره", {
-                            games.clear()
-                            limited = false
-                            next = 0
-                            attempt++
-                        })
+    var query by rememberSaveable { mutableStateOf("") }
+    var popular by rememberSaveable { mutableStateOf(false) }
+    val session = if (sega) emptyList() else controller.gamesCatalog.filter { it.console == console }
+    val completeSearch = popular || query.isNotBlank()
+
+    LaunchedEffect(history, next, requested, completeSearch, attempt, session) {
+        if (history) return@LaunchedEffect
+        if (session.isNotEmpty()) {
+            games.clear()
+            games.addAll(session.distinctBy { it.id }.map(::SearchableGame))
+            error = false
+            next = null
+            return@LaunchedEffect
+        }
+        val offset = next ?: return@LaunchedEffect
+        if (error || (!completeSearch && offset != requested)) return@LaunchedEffect
+        try {
+            val page = if (sega) controller.libraryPage(offset) else {
+                val catalog = controller.fetchRetroCatalog() ?: throw java.io.IOException()
+                LibraryPage(catalog.filter { it.console == console })
+            }
+            val existing = games.mapTo(mutableSetOf()) { it.game.id }
+            val entries = page.games.filter { it.console == console && existing.add(it.id) }
+            games.addAll(withContext(Dispatchers.Default) { entries.map(::SearchableGame) })
+            limited = page.limited
+            next = page.next
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = true }
+    }
+
+    val shown = if (history) controller.recentCartridges() else
+        remember(games.size, session, query, popular) { games.filterGames(query, popular) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!history) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("همهٔ بازی‌ها", "محبوب‌ترین‌ها").forEachIndexed { index, label ->
+                    val active = popular == (index == 1)
+                    Box(Modifier.weight(1f).height(42.dp).arcadeTab(active) { popular = index == 1 },
+                        contentAlignment = Alignment.Center) {
+                        Text(label, style = SegaTypography.BodyBold,
+                            color = if (active) Color.White else SegaColors.TextSecondary)
                     }
                 }
             }
-            items(shown, key = { it.id }) { game -> CartridgeTile(game) { pick(game) } }
-            if (!history && next != null) {
-                val offset = next!!
-                item(key = "page-$offset", span = { GridItemSpan(maxLineSpan) }) {
-                    if (error) SegaOutlinedButton("دریافت دوبارهٔ فهرست", { error = false; attempt++ })
-                    else {
-                        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                        }
-                        LaunchedEffect(offset, attempt) {
-                            try {
-                                val page = controller.libraryPage(offset)
-                                val existing = games.mapTo(mutableSetOf()) { it.id }
-                                games.addAll(page.games.filter { it.id !in existing })
-                                limited = page.limited
-                                next = page.next
-                            } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { error = true }
+            SegaTextField(query, { query = it }, "جست‌وجوی بازی به فارسی یا انگلیسی", Modifier.fillMaxWidth())
+        }
+        key(history, popular, query) {
+            LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!history && limited) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("فهرست کامل سرور در دسترس نیست. فقط ${games.size} بازی اولیه نمایش داده می‌شود.",
+                                style = SegaTypography.Body)
+                            SegaOutlinedButton("تلاش دوباره", {
+                                games.clear()
+                                limited = false
+                                requested = 0
+                                next = 0
+                                attempt++
+                            })
                         }
                     }
                 }
-            } else if (shown.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(if (history) "بازی‌هایی که باز می‌کنی اینجا نمایش داده می‌شوند." else "هنوز کارتریجی ثبت نشده است.",
-                        modifier = Modifier.padding(12.dp), style = SegaTypography.Body)
+                items(shown, key = { it.id }) { game -> CartridgeTile(game) { pick(game) } }
+                if (!history && next != null) {
+                    val offset = next!!
+                    item(key = "page-$offset", span = { GridItemSpan(maxLineSpan) }) {
+                        if (error) SegaOutlinedButton("دریافت دوبارهٔ فهرست", { error = false; attempt++ })
+                        else {
+                            Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                            }
+                            if (!completeSearch) LaunchedEffect(offset) { requested = offset }
+                        }
+                    }
+                } else if (shown.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(if (history) "بازی‌هایی که باز می‌کنی اینجا نمایش داده می‌شوند." else when {
+                            query.isNotBlank() -> "بازی‌ای پیدا نشد."
+                            popular -> "هنوز بازی محبوبی برای این کنسول ثبت نشده است."
+                            else -> "هنوز کارتریجی ثبت نشده است."
+                        },
+                            modifier = Modifier.padding(12.dp), style = SegaTypography.Body)
+                    }
                 }
             }
         }
@@ -112,7 +157,7 @@ private fun CartridgeTile(game: SegaGame, select: () -> Unit) {
             if (cover != null) Image(cover.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Default.VideogameAsset, null, tint = Color(0xFFF4CD88), modifier = Modifier.size(40.dp))
-                Text("MEGA DRIVE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Text(game.console.titleFa, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
             }
         }
         Column(Modifier.padding(10.dp)) {

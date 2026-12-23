@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
             }
 
             MaterialTheme(colorScheme = segaColorScheme) {
+                UpdateNotice(appController.currentScreen)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
