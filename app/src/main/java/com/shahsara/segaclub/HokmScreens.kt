@@ -452,12 +452,12 @@ fun CreateHokmRoomDialog(
     var roomName by remember {
         mutableStateOf("میز $gameName ${controller.currentUser?.displayName ?: "شاه‌سرا"}")
     }
-    var selectedHandCount by remember { mutableIntStateOf(if (spades) controller.savedSpadesTarget else if (shelem) 400 else controller.savedHokmHandCount) }
+    var selectedHandCount by remember { mutableIntStateOf(if (nard) controller.nardTarget else if (spades) controller.savedSpadesTarget else if (shelem) 400 else controller.savedHokmHandCount) }
     var selectedMinLevel by remember { mutableIntStateOf(controller.savedHokmMinLevel) }
     var isPrivate by remember { mutableStateOf(controller.savedHokmIsPrivate) }
     var password by remember { mutableStateOf(controller.savedHokmPassword) }
     var chatEnabled by remember { mutableStateOf(controller.savedHokmChatEnabled) }
-    var voiceEnabled by remember { mutableStateOf(controller.savedHokmVoiceEnabled) }
+    var voiceEnabled by remember { mutableStateOf(nard || controller.savedHokmVoiceEnabled) }
 
     SegaModalDialog(
         title = "ساخت میز جدید $gameName شاه‌سرا",
@@ -473,7 +473,8 @@ fun CreateHokmRoomDialog(
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (!nard) {
+        if (nard) NardTargetPicker(selectedHandCount) { selectedHandCount = it }
+        else {
             if (shelem) {
                 ShelemSwitch("بازی با جوکر", jokers) { jokers = it; selectedHandCount = 400 }
                 ShelemSwitch("شلم هوایی", aerial) { aerial = it }
@@ -615,7 +616,7 @@ fun CreateHokmRoomDialog(
                 contentColor = Color.White,
                 onClick = {
                     if (nard) controller.createNardRoom(roomName.trim(), if (isPrivate) password.trim() else "",
-                        chatEnabled, voiceEnabled)
+                        chatEnabled, voiceEnabled, selectedHandCount)
                     else controller.createHokmRoom(
                         roomName = roomName,
                         targetScore = selectedHandCount,
@@ -677,6 +678,10 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
                 TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", onExit ?: controller::leaveHokmRoom)
             }
 
+            nardRoom?.nardScore?.let { score ->
+                Text("نتیجهٔ مسابقه   ·   سفید ${score[0]}   –   مشکی ${score[1]}",
+                    style = SegaTypography.BodyBold, modifier = Modifier.align(Alignment.CenterHorizontally))
+            }
             HokmTable(Modifier.fillMaxWidth().weight(1f)) {
                 val positions = if (room.nard) listOf(Alignment.BottomCenter, Alignment.TopCenter) else listOf(Alignment.BottomCenter, Alignment.CenterEnd, Alignment.TopCenter, Alignment.CenterStart)
                 positions.forEachIndexed { offset, position ->

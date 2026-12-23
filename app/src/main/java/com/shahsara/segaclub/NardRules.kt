@@ -5,9 +5,43 @@ import org.json.JSONArray
 
 internal enum class NardPhase { OPENING, ROLL, MOVE, WON }
 internal data class NardMove(val from: Int, val to: Int, val die: Int)
-internal data class NardGame(val points: List<Int>, val bar: List<Int>, val off: List<Int>, val turn: Int, val phase: NardPhase, val dice: List<Int>, val left: List<Int>, val version: Int, val passed: Boolean = false, val last: NardMove? = null, val lastPlayer: Int = 0) {
+internal data class NardGame(val points: List<Int>, val bar: List<Int>, val off: List<Int>, val turn: Int, val phase: NardPhase, val dice: List<Int>, val left: List<Int>, val version: Int, val passed: Boolean = false, val last: NardMove? = null, val lastPlayer: Int = 0,
+    val target: Int = 1, val score: List<Int> = listOf(0,0), val cube: Int = 1,
+    val owner: Int = -1, val offered: Boolean = false, val crawford: Boolean = target == 1,
+    val usedCrawford: Boolean = crawford, val missed: List<Int> = listOf(0,0), val counted: Boolean = false
+) {
+    val actor get() = if (offered) 1 - turn else turn
+    val canDouble get() = phase == NardPhase.ROLL && !offered && !crawford && cube < 64 &&
+        (owner == -1 || owner == turn)
+    val finished get() = phase == NardPhase.WON && score[turn] >= target
+
+    fun nextHand(): NardGame {
+        val noCube = !usedCrawford && target - 1 in score
+        return start(target).copy(score = score, version = version + 1, missed = missed,
+            crawford = noCube, usedCrawford = usedCrawford || noCube)
+    }
+
+    private fun won(multiplier: Int) = copy(phase = NardPhase.WON, offered = false, left = emptyList(),
+        score = score.mapIndexed { i, n -> if (i == turn) n + cube * multiplier else n })
+
+    fun doubleAction(kind: String): NardGame {
+        val next = copy(version = version + 1, last = null)
+        return when {
+            kind == "double" && canDouble -> next.copy(offered = true)
+            kind == "take" && offered -> next.copy(offered = false, owner = actor, cube = cube * 2)
+            kind == "drop" && offered -> next.won(1)
+            else -> this
+        }
+    }
+
+    fun recordAction(next: NardGame, auto: Boolean): NardGame {
+        val counts = missed.toMutableList()
+        if (!auto) counts[actor] = 0 else if (!counted) counts[actor]++
+        return next.copy(missed = counts, counted = auto && next.actor == actor && next.phase == NardPhase.MOVE)
+    }
+
     companion object {
-        fun start() = NardGame(listOf(-2,0,0,0,0,5,0,3,0,0,0,-5,5,0,0,0,-3,0,-5,0,0,0,0,2), listOf(0,0), listOf(0,0), 0, NardPhase.OPENING, emptyList(), emptyList(), 0)
+        fun start(target: Int = 1) = NardGame(listOf(-2,0,0,0,0,5,0,3,0,0,0,-5,5,0,0,0,-3,0,-5,0,0,0,0,2), listOf(0,0), listOf(0,0), 0, NardPhase.OPENING, emptyList(), emptyList(), 0, target = target)
         fun fromJson(o: JSONObject): NardGame {
             fun array(key: String) = o.getJSONArray(key).let { a -> List(a.length()) { a.getInt(it) } }
             val last = o.optJSONObject("last")
@@ -15,7 +49,12 @@ internal data class NardGame(val points: List<Int>, val bar: List<Int>, val off:
                 NardPhase.valueOf(o.getString("phase").uppercase()), array("dice"), array("left"),
                 o.getInt("version"), o.optBoolean("passed"), last?.let {
                     NardMove(it.getInt("from"), it.getInt("to"), it.getInt("die"))
-                }, last?.getInt("player") ?: 0)
+                }, last?.getInt("player") ?: 0,
+                target = o.optInt("target", 1), score = if (o.has("score")) array("score") else listOf(0,0),
+                cube = o.optInt("cube", 1), owner = o.optInt("owner", -1), offered = o.optBoolean("offered"),
+                crawford = o.optBoolean("crawford", true), usedCrawford = o.optBoolean("usedCrawford", true),
+                missed = if (o.has("missed")) array("missed") else listOf(0,0), counted = o.optBoolean("counted"))
+            require(state.score.size == 2 && state.missed.size == 2)
             require(state.turn in 0..1 && state.lastPlayer in 0..1 && state.points.size == 24)
             require(state.bar.size == 2 && state.off.size == 2 && state.points.all { it in -15..15 })
             require((state.bar + state.off).all { it in 0..15 })
@@ -60,7 +99,7 @@ internal data class NardGame(val points: List<Int>, val bar: List<Int>, val off:
         return result
     }
     fun roll(next: () -> Int): NardGame {
-        require(phase == NardPhase.OPENING || phase == NardPhase.ROLL)
+        require(!offered && (phase == NardPhase.OPENING || phase == NardPhase.ROLL))
         val a = next()
         val b = next()
         val opening = phase == NardPhase.OPENING
@@ -77,13 +116,22 @@ internal data class NardGame(val points: List<Int>, val bar: List<Int>, val off:
     fun move(m: NardMove): NardGame {
         require(m in legal())
         val next = step(m)
-        if (next.off[turn] == 15) return next.copy(phase = NardPhase.WON, left = emptyList())
+        if (next.off[turn] == 15) {
+            val loser = 1 - turn
+            val back = next.bar[loser] > 0 || next.points.indices.any {
+                home(it) && next.points[it] * (if (loser == 0) 1 else -1) > 0
+            }
+            return next.won(if (next.off[loser] > 0) 1 else if (back) 3 else 2)
+        }
         return if (next.choices().isEmpty()) next.endTurn() else next
     }
 
     fun snapshot() = JSONObject().put("points", JSONArray(points)).put("bar", JSONArray(bar))
         .put("off", JSONArray(off)).put("turn", turn).put("phase", phase.name.lowercase())
         .put("dice", JSONArray(dice)).put("left", JSONArray(left)).put("version", version)
+        .put("target",target).put("score", JSONArray(score)).put("cube",cube).put("owner",owner)
+        .put("offered",offered).put("crawford",crawford).put("usedCrawford",usedCrawford)
+        .put("missed",JSONArray(missed)).put("counted",counted)
         .put("passed", passed).put("last", last?.let {
             JSONObject().put("from",it.from).put("to",it.to).put("die",it.die).put("player",lastPlayer)
         })

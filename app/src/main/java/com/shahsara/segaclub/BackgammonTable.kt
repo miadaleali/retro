@@ -2,6 +2,10 @@ package com.shahsara.segaclub
 
 import android.media.AudioAttributes
 import android.media.SoundPool
+import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,22 +37,26 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
     val peerHost = room != null && !controller.nardServerRules && seat == 0
     val authority = peerHost || room == null
     val prefs = LocalContext.current.getSharedPreferences("nard-native", 0)
-    val key = listOf(controller.currentUser?.id, mode, room?.id, room?.seat2?.id).joinToString("/")
+    val target = room?.nardTarget ?: controller.localNardTarget
+    val key = listOf(controller.currentUser?.id, mode, target, room?.id, room?.seat2?.id).joinToString("/")
     var game by remember(key) {
         val restore = authority && (room == null || room.id != controller.nardFreshRoom)
         mutableStateOf(if (restore) runCatching { NardGame.fromJson(JSONObject(prefs.getString(key,null)!!)) }
-            .getOrDefault(NardGame.start()) else NardGame.start())
+            .getOrDefault(NardGame.start(target)) else NardGame.start(target))
     }
     var ready by remember { mutableStateOf(authority) }
     var pending by remember { mutableStateOf(false) }
     val moves = remember(game) { game.legal() }
     var selected by remember(game) { mutableStateOf(if (moves.any { it.from == 24 }) 24 else null) }
     val connected = room == null || controller.roomConnectionReady
-    val mine = mode == "pair" || game.turn == seat
+    var deadline by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(7000L) }
+    val progress = remember { Animatable(1f) }
+    val mine = mode == "pair" || game.actor == seat
     val enabled = mine && ready && connected && !pending
     fun broadcast() = controller.sendNardPacket(JSONObject().put("kind","state").put("game",game.snapshot()))
     fun accept(next: NardGame) {
-        if (controller.nardSound && ready && next.version == game.version + 1) {
+        if (controller.nardSound && ready && next.version == game.version + 1 && (next.last != null || next.dice != game.dice)) {
             val effect = when {
                 next.last == null -> 0
                 next.bar.sum() > game.bar.sum() -> 2
@@ -62,8 +70,8 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
         if (peerHost) broadcast()
     }
     fun play(move: NardMove?) {
-        if (!enabled) return
-        if (authority) accept(if (move == null) game.roll { (1..6).random() } else game.move(move))
+        if (!enabled || game.offered) return
+        if (authority) accept(game.recordAction(if (move == null) game.roll { (1..6).random() } else game.move(move), false))
         else {
             pending = true
             val packet = JSONObject().put("version",game.version)
@@ -72,7 +80,15 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
             controller.sendNardPacket(packet)
         }
     }
-    DisposableEffect(room?.id, peerHost) {
+    fun cubeAction(kind: String) {
+        if (!enabled) return
+        if (authority) accept(game.recordAction(game.doubleAction(kind), false))
+        else {
+            pending = true
+            controller.sendNardPacket(JSONObject().put("version", game.version).put("kind", kind))
+        }
+    }
+    DisposableEffect(room?.id, room?.nardRound, peerHost) {
         if (room != null) {
             controller.nardFreshRoom = null
             if (peerHost) prefs.edit().putString(key,game.snapshot().toString()).apply()
@@ -88,10 +104,12 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
                         }
                     }.getOrNull()
                     if (next != null) accept(next) else broadcast()
-                } else if (kind == "state") {
+                } else if (kind == "state" && p.optInt("round", room.nardRound) == room.nardRound) {
                     p.optJSONObject("game")?.let { json ->
                         val next = runCatching { NardGame.fromJson(json) }.getOrNull()
                         if (next != null && (!ready || next.version >= game.version)) {
+                            duration = p.optLong("duration", 7000).coerceIn(1L, 7000L)
+                            deadline = SystemClock.elapsedRealtime() + p.optLong("remaining", duration).coerceIn(0L,duration)
                             accept(next)
                             ready = true
                         }
@@ -117,15 +135,73 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
             if (pending && connected) controller.sendNardPacket(JSONObject().put("kind","hello"))
         }
     }
-    LaunchedEffect(game,mode) {
-        if (room == null && mode == "bot" && game.turn == 1 && game.phase != NardPhase.WON) {
-            delay(750)
-            accept(if (game.phase == NardPhase.MOVE) game.move(moves.random()) else game.roll { (1..6).random() })
+    val bot = room == null && mode == "bot" && game.actor == 1
+    val slots = room?.tableInfo()?.seats ?: listOf(
+        HokmPlayerSlot(0, displayName = controller.currentUser?.displayName ?: "سفید",
+            photoUrl = controller.currentUser?.photoUrl, avatarColor = controller.currentUser?.avatarColor ?: "#2563EB"),
+        HokmPlayerSlot(1, displayName = if (mode == "bot") "رایانه" else "مشکی", isBot = mode == "bot")
+    )
+    val names = slots.map { it.displayName.orEmpty() }
+    LaunchedEffect(game, mode) {
+        if (room != null) return@LaunchedEffect
+        val current = game
+        if (current.phase == NardPhase.WON) {
+            delay(3200)
+            if (current.finished) {
+                prefs.edit().remove(key).apply()
+                controller.currentScreen = AppScreen.BACKGAMMON
+            } else accept(current.nextHand())
+            return@LaunchedEffect
+        }
+        val slot = slots[current.actor].copy(botRoundsPlayed = current.missed[current.actor])
+        duration = if (bot) 750L else HokmConstants.getTurnTimeoutMs(slot, false)
+        deadline = SystemClock.elapsedRealtime() + duration
+        delay(duration)
+        if (current != game) return@LaunchedEffect
+        if (!bot && !current.counted && slot.botRoundsPlayed >= 19) {
+            prefs.edit().remove(key).apply()
+            controller.showToast("مسابقه به دلیل ۲۰ نوبت غیبت تمام شد.")
+            controller.currentScreen = AppScreen.BACKGAMMON
+            return@LaunchedEffect
+        }
+        val next = when {
+            current.offered -> current.doubleAction(if (bot) "take" else "drop")
+            bot && current.canDouble && current.off[1] > current.off[0] + 3 -> current.doubleAction("double")
+            current.phase == NardPhase.MOVE -> current.move(moves.random())
+            else -> current.roll { (1..6).random() }
+        }
+        accept(current.recordAction(next, !bot))
+    }
+    LaunchedEffect(deadline, ready) {
+        if (ready && deadline > 0) {
+            val left = (deadline - SystemClock.elapsedRealtime()).coerceIn(0L, duration)
+            progress.snapTo(left.toFloat() / duration)
+            if (left > 0) progress.animateTo(0f, tween(left.toInt(), easing = LinearEasing))
         }
     }
-    val names = listOf(room?.seat1?.displayName ?: "بازیکن سفید", room?.seat2?.displayName ?: "بازیکن مشکی")
+    val badge: @Composable (Int) -> Unit = { index ->
+        val slot = slots[index].copy(botRoundsPlayed = game.missed[index])
+        HokmTablePlayerBadge(slot, if (index == seat) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed,
+            isHakem = false, isCurrentTurn = ready && game.actor == index && game.phase != NardPhase.WON,
+            turnProgress = progress.value, hasVotedEnd = (if (index == 0) room?.seat1 else room?.seat2)?.endVote == true,
+            hasWhiteFlag = false, onProfileClick = {
+                if (room != null) slot.userId?.let(controller::openUserProfile)
+            }, bubbleText = if (room != null && !wide) controller.hokmSeatBubbles[index] else null,
+            remainingCards = null, compact = true)
+    }
+    if (game.offered && enabled) {
+        SegaModalDialog("پیشنهاد دوبل ×${game.cube * 2}", onDismiss = {}) {
+            Text("در صورت رد، حریف ${game.cube} امتیاز می‌گیرد. پایان زمان به معنی رد است.")
+            androidx.compose.material3.LinearProgressIndicator(progress = { progress.value }, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SegaButton("قبول", { cubeAction("take") }, Modifier.weight(1f))
+                SegaOutlinedButton("رد", { cubeAction("drop") }, Modifier.weight(1f))
+            }
+        }
+    }
     val status = when {
         !connected || !ready -> "در انتظار اتصال به میز"
+        game.offered -> "در انتظار پاسخ دوبل"
         game.phase == NardPhase.WON -> "${names[game.turn]} برنده شد"
         game.phase == NardPhase.OPENING -> if (game.dice.isEmpty()) "تاس آغاز" else "تاس مساوی شد · دوباره بریزید"
         game.phase == NardPhase.ROLL && game.passed -> "راه بسته بود · نوبت ${names[game.turn]}"
@@ -135,13 +211,20 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
     val bear = moves.firstOrNull { it.from == selected && it.to == 25 }
     val hud: @Composable () -> Unit = {
         Text(status, style = SegaTypography.BodyBold, maxLines = 2)
-        Text(names.indices.joinToString("   •   ") { "${names[it]}  ${shelemNumber(game.off[it])}" }, style = SegaTypography.Caption)
+        Text("سفید ${game.score[0]} · مشکی ${game.score[1]}  /  ${game.target}", style = SegaTypography.BodyBold)
+        Text(when {
+            game.crawford && game.target > 1 -> "کرافورد · بدون دوبل"
+            game.owner < 0 -> "ضریب ×${game.cube}"
+            else -> "دوبل ×${game.cube} · ${names[game.owner]}"
+        }, style = SegaTypography.Caption, maxLines = 1)
         when {
-            game.phase == NardPhase.WON && room == null -> SegaButton("دست تازه", { accept(NardGame.start()) },
-                containerColor=SegaColors.GenesisGold,shape=SegaDimens.ShapePill)
+            game.offered || game.phase == NardPhase.WON -> Unit
             bear != null -> SegaButton("برداشتن مهره", { play(bear) }, enabled = enabled,
                 containerColor=SegaColors.GenesisGold,shape=SegaDimens.ShapePill)
-            game.phase == NardPhase.OPENING || game.phase == NardPhase.ROLL -> GlassDiceButton(enabled) { play(null) }
+            game.phase == NardPhase.OPENING || game.phase == NardPhase.ROLL -> {
+                GlassDiceButton(enabled) { play(null) }
+                if (enabled && game.canDouble) SegaOutlinedButton("دوبل ×${game.cube*2}", { cubeAction("double") })
+            }
             game.phase == NardPhase.MOVE -> Text("تاس باقی‌مانده  " + game.left.joinToString(" · ") { shelemNumber(it) },style=SegaTypography.Caption)
         }
     }
@@ -153,21 +236,34 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
             else selected = point.takeIf { enabled && it != selected && moves.any { m -> m.from == it } }
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        if (wide) Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
+    if (wide) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.width(74.dp).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                badge(1 - seat)
+                badge(seat)
+            }
             board(Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(146.dp).verticalScroll(rememberScrollState()).padding(3.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                hud()
+            Column(Modifier.width(146.dp).fillMaxHeight().padding(3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 3) { actions() }
-                if (room != null) controller.roomChat.lastOrNull()?.let {
-                    Text("${it.senderName} · ${it.text}", style = SegaTypography.Caption, maxLines = 2)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    hud()
+                    if (room != null) controller.roomChat.lastOrNull()?.let {
+                        Text("${it.senderName} · ${it.text}", style = SegaTypography.Caption, maxLines = 2)
+                    }
                 }
             }
-        } else Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
-            board(Modifier.weight(1f).fillMaxWidth())
-            hud()
+        }
+    } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        badge(1 - seat)
+        board(Modifier.weight(1f).fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly) {
+            badge(seat)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { hud() }
         }
     }
 }

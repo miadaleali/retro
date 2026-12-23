@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.*
 
 // Use the card-table presentation while keeping the two-seat room protocol.
 internal fun GameRoom.tableInfo() = HokmRoomInfo(
-    id = id, name = name.removePrefix(NARD_ROOM_PREFIX), hostId = hostId, nard = true,
+    id = id, name = name.removePrefix(NARD_ROOM_PREFIX), hostId = hostId, nard = true, targetScore = nardTarget,
     status = if (status == "playing") status else "waiting", isPrivate = isPrivate,
     chatEnabled = chatEnabled, voiceEnabled = voiceEnabled,
     seats = listOf(seat1, seat2).mapIndexed { index, seat ->
@@ -48,10 +48,7 @@ internal fun BackgammonScreen(controller: SegaAppController) {
             else -> controller.currentScreen=AppScreen.CONSOLE_HUB
         }
     }
-    fun openLocal(mode: String) {
-        controller.nardMode=mode
-        controller.currentScreen=AppScreen.BACKGAMMON_GAME
-    }
+    fun openLocal(mode: String) { panel = mode }
     fun toggleMic() {
         if (controller.isVoiceActive) controller.toggleVoiceChat(false)
         else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -106,12 +103,28 @@ internal fun BackgammonScreen(controller: SegaAppController) {
             }
         }
         when (panel) {
+            "bot", "pair" -> SegaModalDialog("مسابقهٔ تخته‌نرد", onDismiss = { panel = "" }) {
+                var target by rememberSaveable { mutableIntStateOf(controller.nardTarget) }
+                NardTargetPicker(target) { target = it }
+                SegaButton("شروع یا ادامهٔ مسابقه", {
+                    controller.nardMode = panel
+                    controller.localNardTarget = target
+                    controller.nardTarget = target
+                    panel = ""
+                    controller.currentScreen = AppScreen.BACKGAMMON_GAME
+                })
+            }
             "leave" -> SegaModalDialog("از میز خارج می‌شوید؟",onDismiss={panel=""}) {
+                if (playing) Text("با ترک مسابقه یک امتیاز از شما کم می‌شود و حریف برنده خواهد شد.")
                 SegaButton("ترک میز",{panel="";controller.leaveRoom()})
                 SegaOutlinedButton("ماندن در اتاق",{panel=""})
             }
             "menu" -> SegaModalDialog("منوی تخته‌نرد",onDismiss={panel=""}) {
                 SegaButton("ادامهٔ بازی",{panel=""})
+                if (room?.voiceEnabled == true) {
+                    SegaOutlinedButton(if (controller.isVoiceActive) "خاموش کردن میکروفون" else "روشن کردن میکروفون",
+                        { toggleMic(); panel = "" })
+                }
                 SegaOutlinedButton(if (controller.nardSound) "قطع صدای بازی" else "وصل صدای بازی", {
                     controller.nardSound = !controller.nardSound
                 })
@@ -147,4 +160,22 @@ internal fun BackgammonScreen(controller: SegaAppController) {
             }
         }
     }
+}
+
+
+@Composable
+internal fun NardTargetPicker(target: Int, select: (Int) -> Unit) {
+    Text("امتیاز لازم برای برد مسابقه", style = SegaTypography.BodyBold)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        HokmConstants.VALID_HAND_COUNTS.forEach { count ->
+            Box(Modifier.weight(1f).height(46.dp).arcadeTab(count == target) { select(count) },
+                contentAlignment = androidx.compose.ui.Alignment.Center) {
+                Text(shelemNumber(count), style = SegaTypography.Title,
+                    color = if (count == target) androidx.compose.ui.graphics.Color.White else SegaColors.TextPrimary)
+            }
+        }
+    }
+    Text(if (target == 1) "بازی تک‌دستی بدون دوبل" else
+        "دوبل قبل از تاس · اولین دست در یک امتیازیِ برد بدون دوبل است.",
+        style = SegaTypography.Caption)
 }

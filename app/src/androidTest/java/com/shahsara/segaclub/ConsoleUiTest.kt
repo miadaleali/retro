@@ -118,8 +118,26 @@ class ConsoleUiTest {
         ui.setContent { BackgammonScreen(c) }
         ui.onNodeWithText("در انتظار حریف").assertIsDisplayed()
         ui.onNodeWithContentDescription("دعوت از دوستان").assertIsDisplayed()
+        ui.onNodeWithContentDescription("صحبت صوتی").assertIsDisplayed()
         ui.onNodeWithContentDescription("گفتگوی میز").performClick()
         ui.onNodeWithText("گفتگوی سر میز تخته‌نرد").assertIsDisplayed()
+    }
+
+    @Test fun nardShowsOpponentAboveMyProfileAndVoiceControl() {
+        val c = ui.runOnUiThread {
+            controller().apply {
+                currentScreen = AppScreen.BACKGAMMON_GAME
+                nardMode = "net"
+                currentRoom = currentRoom!!.copy(name = NARD_ROOM_PREFIX + "تست", localSolo = false,
+                    solo = false, status = "playing", nardTarget = 5,
+                    seat2 = RoomSeat("other","other","حریف",avatarColor = "#123456",controller = 2))
+            }
+        }
+        ui.setContent { BackgammonScreen(c) }
+        val opponent = ui.onNodeWithText("حریف").fetchSemanticsNode().boundsInRoot
+        val me = ui.onNodeWithText("میزبان").fetchSemanticsNode().boundsInRoot
+        assertTrue(opponent.bottom < me.top)
+        ui.onNodeWithContentDescription("صحبت صوتی").assertIsDisplayed()
     }
 
     @Test fun doubleTapAndDragUseLegalBackgammonMoves() {

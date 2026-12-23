@@ -85,18 +85,23 @@ class SegaAppController(context: Context) {
     // Shahsara 4-Player Hokm State
     var nardServerRules by mutableStateOf(false)
         private set
+    var nardTarget: Int
+        get() = prefs.getInt("nard_target", 3)
+        set(value) = prefs.edit().putInt("nard_target", value).apply()
+    var localNardTarget = 1
     var nardSound by mutableStateOf(true)
     var nardMode by mutableStateOf("bot")
     var nardFreshRoom: String? = null
     var onNardPacket: ((JSONObject) -> Unit)? = null
 
-    fun createNardRoom(name: String, password: String, chat: Boolean, voice: Boolean) {
+    fun createNardRoom(name: String, password: String, chat: Boolean, voice: Boolean, target: Int) {
+        nardTarget = target
         savedHokmIsPrivate = password.isNotBlank()
         savedHokmPassword = password
         savedHokmChatEnabled = chat
         savedHokmVoiceEnabled = voice
         sendWsJson(JSONObject().put("type","create_room").put("gameId","backgammon")
-            .put("roomName",NARD_ROOM_PREFIX + name).put("password",password)
+            .put("targetScore", target).put("roomName",NARD_ROOM_PREFIX + name).put("password",password)
             .put("voiceEnabled",voice).put("chatEnabled",chat))
     }
 
@@ -110,7 +115,7 @@ class SegaAppController(context: Context) {
         val room = currentRoom ?: return
         if (!room.isNard || room.status!="playing") return
         if (nardServerRules) {
-            sendWsJson(JSONObject().put("type","nard_shared_action").put("roomId",room.id).put("packet",packet))
+            sendWsJson(JSONObject().put("type","nard_shared_action").put("roomId",room.id).put("packet",packet.put("round", room.nardRound)))
         } else {
             val signal=JSONObject().put("roomId",room.id).put("kind","nard-turn").put("packet",packet)
             sendWsJson(JSONObject().put("type","webrtc_signal").put("roomId",room.id).put("signal",signal))
@@ -717,7 +722,7 @@ class SegaAppController(context: Context) {
         if (authToken.isBlank()) return
         socketSession = java.util.UUID.randomUUID().toString()
         val req = Request.Builder()
-            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
+            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
             .build()
 
         sessionNetwork = appContext.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork
@@ -2129,6 +2134,8 @@ class SegaAppController(context: Context) {
         seat2 = parseSeat(o.optJSONObject("seat2")),
         solo = o.optBoolean("solo"),
         nardRound = o.optInt("nardRound"),
+        nardTarget = o.optInt("nardTarget", 1),
+        nardScore = o.optJSONArray("nardScore")?.let { listOf(it.optInt(0), it.optInt(1)) },
         supportsSolo = o.has("solo")
     )
 

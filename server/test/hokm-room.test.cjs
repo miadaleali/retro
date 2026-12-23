@@ -665,3 +665,38 @@ test('backgammon readiness, mutual end vote, stale flags, surrender and host mod
   await act(host, 'kick');
   assert.equal(room.seat2, null);
 });
+
+test('match clocks survive hello, discard stale timers and release an inactive seat', async () => {
+  const { hub, player } = club();
+  const a = player('a'), b = player('b');
+  for (const p of [a,b]) hub.clients.get(p.ws).nardMatch = true;
+  await a.send('create_room',{gameId:'backgammon',targetScore:5});
+  const room = [...hub.rooms.values()][0];
+  const roomId = room.id;
+  await b.send('join_room',{roomId});
+  await a.send('start_game');
+  assert.equal(room.nardState.target,5);
+  const timer = room.nardTimer;
+  assert.equal(timer.ms,7000);
+  await b.send('nard_shared_action',{roomId,packet:{kind:'hello'}});
+  assert.equal(timer,room.nardTimer);
+  assert.equal(b.last('nard_shared_state').packet.round,1);
+  room.nardState = {...room.nardState,phase:'roll'};
+  hub.armNard(room);
+  await a.send('nard_shared_action',{roomId,packet:{kind:'double',version:0,round:1}});
+  assert.equal(room.nardState.offered,true);
+  timer.fn();
+  assert.equal(room.nardState.version,1);
+  room.nardTimer.fn();
+  assert.deepEqual([...room.nardState.score],[1,0]);
+  assert.equal(room.nardState.phase,'won');
+  room.nardTimer.fn();
+  assert.equal(room.nardState.phase,'opening');
+  room.nardState.missed[0]=19;
+  hub.armNard(room);
+  assert.equal(room.nardTimer.ms,2000);
+  room.nardTimer.fn();
+  assert.equal(room.hostId,'b');
+  assert.equal(room.status,'waiting');
+  assert.equal(hub.clients.get(a.ws).currentRoomId,null);
+});

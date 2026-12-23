@@ -79,3 +79,39 @@ test('two online seats sync, reject wrong turns/stale versions and rejoin withou
   assert.equal(events[1].at(-1).game,r.game);
   send(1,'nard_leave',{id});assert.equal(rooms.rooms.size,0);assert.equal(events[0].some(e=>e.type==='nard_closed'),true);
 });
+
+test('cube ownership, drop price and one Crawford game', () => {
+  const opening = E.match(3);
+  assert.equal(E.canDouble(opening),false);
+  assert.equal(E.canDouble({...E.match(1),phase:'roll'}),false);
+  const offered = E.action({...opening,phase:'roll'},{kind:'double'});
+  assert.equal(E.actor(offered),1);
+  assert.equal(E.action(offered,{kind:'roll'}),null);
+  const accepted = E.action(offered,{kind:'take'});
+  assert.equal(accepted.cube,2);
+  assert.equal(accepted.owner,1);
+  assert.equal(E.canDouble(accepted),false);
+  const redouble = E.action({...accepted,turn:1},{kind:'double'});
+  const dropped = E.action(redouble,{kind:'drop'});
+  assert.deepEqual(dropped.score,[0,2]);
+  const crawford = E.nextHand(dropped);
+  assert.equal(crawford.cube,1);
+  assert.equal(E.canDouble({...crawford,phase:'roll'}),false);
+  assert.equal(E.canDouble({...E.nextHand({...crawford,score:[1,2]}),phase:'roll'}),true);
+});
+
+test('match points multiply normal, gammon and backgammon by the accepted cube', () => {
+  for (const [point,off,value] of [[10,1,1],[10,0,2],[4,0,3]]) {
+    const g = {...E.match(7),phase:'move',left:[1],off:[14,off],cube:2};
+    g.points.fill(0); g.points[0]=1; g.points[point]=off-15;
+    assert.deepEqual(E.action(g,{kind:'move',from:0,to:25,die:1}).score,[2*value,0]);
+  }
+});
+
+test('multiple automatic checker moves count as one missed turn', () => {
+  const g = {...E.match(5),phase:'roll'};
+  const a = E.action(g,{kind:'roll'},()=>2,true);
+  const b = E.action(a,{kind:'move',...E.bot(a)},null,true);
+  assert.deepEqual(b.missed,[1,0]);
+  assert.deepEqual(E.action(b,{kind:'move',...E.bot(b)}).missed,[0,0]);
+});

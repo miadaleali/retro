@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NardRulesTest {
+    @Test fun cubeChangesHandsAndCrawfordHappensOnce() {
+        val game = NardGame.start(3).copy(phase = NardPhase.ROLL)
+        val offer = game.doubleAction("double")
+        assertEquals(1, offer.actor)
+        val taken = NardGame.fromJson(offer.snapshot()).doubleAction("take")
+        assertEquals(2, taken.cube)
+        assertFalse(taken.canDouble)
+        val dropped = taken.copy(turn = 1).doubleAction("double").doubleAction("drop")
+        assertEquals(listOf(0,2), dropped.score)
+        val crawford = dropped.nextHand()
+        assertTrue(crawford.crawford)
+        assertFalse(crawford.copy(phase = NardPhase.ROLL).canDouble)
+        assertFalse(crawford.copy(score = listOf(1,2)).nextHand().crawford)
+    }
+
     @Test fun boardTouchesMatchBothRowsBarAndSeparateBearingOffTrays() {
         for (seat in 0..1) {
             for (point in 0..23) {

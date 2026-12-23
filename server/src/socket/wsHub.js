@@ -148,6 +148,7 @@ class WsHub {
         session: query.session,
         separateVoice: query.voiceV === '1',
         appActive: query.appActive !== 'false',
+        nardMatch: query.nard === '2',
         supportsSpades: query.spades === '1',
         supportsShelem: query.shelem === '1',
         supportsNintendo: query.nintendo === '1',
@@ -174,7 +175,7 @@ class WsHub {
         shelemRooms: this.getHokmRoomsList(true),
         shelemTableVersion: 2,
         backgammonVersion: 1,
-        nardRoomVersion: 1,
+        nardRoomVersion: 2,
         onlineUsers: this.getOnlineUsersList(),
         publicChat: this.publicMessages,
         activeHokmRoom: activeHokmRoomObj ? this.serializeHokmRoom(activeHokmRoomObj) : null,
@@ -383,6 +384,8 @@ class WsHub {
       solo: room.solo === true,
       status: room.status, // 'waiting' | 'ready' | 'playing'
       nardRound: room.nardRound,
+      nardTarget: room.nardTarget,
+      nardScore: room.nardState?.score,
       seat1: room.seat1,
       seat2: room.seat2,
       createdAt: room.createdAt,
@@ -452,6 +455,57 @@ class WsHub {
     }
   }
 
+  nardSnapshot(room) {
+    return { type:'nard_shared_state', roomId:room.id, packet:{
+      kind:'state', round:room.nardRound, game:room.nardState, duration:room.nardDuration,
+      remaining:Math.max(0,room.nardDeadline-Date.now())
+    }};
+  }
+
+  armNard(room) {
+    clearTimeout(room.nardTimer);
+    const game = room.nardState;
+    const seat = NardRules.actor(game);
+    const player = seat === 0 ? room.seat1 : room.seat2;
+    const missed = game.missed[seat];
+    const away = this.disconnectTimers.get(player.id)?.roomId === room.id;
+    const duration = game.phase === 'won' ? 3200 : missed >= 10 ? 2000 : missed || away ? 3000 : 7000;
+    room.nardDuration = duration;
+    room.nardDeadline = Date.now()+duration;
+    const timer = setTimeout(() => {
+      if (room.nardTimer !== timer || this.rooms.get(room.id) !== room ||
+          room.status !== 'playing' || room.nardState !== game) return;
+      if (game.phase === 'won') return this.publishNard(room,NardRules.nextHand(game));
+      if (!game.counted && missed >= 19) {
+        this.sendSegaPeer(room,player.id,{type:'room_closed',message:'به دلیل ۲۰ نوبت غیبت از میز خارج شدید.'});
+        return this.removeDisconnectedRetroSeat(room,player.id);
+      }
+      const packet = game.offered ? {kind:'drop'} : game.phase === 'move'
+        ? {kind:'move', ...NardRules.bot(game)} : {kind:'roll'};
+      this.publishNard(room,NardRules.action(game,packet,()=>randomInt(1,7),true));
+    },duration);
+    room.nardTimer = timer;
+    timer.unref?.();
+  }
+
+  publishNard(room,game) {
+    room.nardState = game;
+    const over = game.phase === 'won' && game.score[game.turn] >= game.target;
+    if (over) {
+      clearTimeout(room.nardTimer);
+      room.status = 'ready';
+      room.nardDeadline = 0;
+      room.seat1.endVote = room.seat2.endVote = false;
+    } else this.armNard(room);
+    this.broadcastRoom(room.id,this.nardSnapshot(room));
+    if (game.phase === 'won') {
+      const winner = game.turn === 0 ? room.seat1 : room.seat2;
+      this.broadcastRoom(room.id,{type:'room_updated', room:this.serializeRoom(room),
+        notice:`${winner.displayName} برندهٔ ${over ? 'مسابقه' : 'دست'} شد · ${game.score[0]} – ${game.score[1]}`});
+      this.broadcastLobbyState();
+    }
+  }
+
   async onMessage(ws, raw) {
     let msg;
     try {
@@ -492,6 +546,7 @@ class WsHub {
         } else return;
         if (notice) {
           room.status = 'ready';
+          clearTimeout(room.nardTimer);
           delete room.nardState;
           room.seat1.endVote = room.seat2.endVote = false;
         }
@@ -507,24 +562,15 @@ class WsHub {
       if (seat < 0) return;
       const packet = msg.packet || {};
       const game = room.nardState;
-      const snapshot = () => ({ type: 'nard_shared_state', roomId: room.id, packet: { kind: 'state', game: room.nardState } });
-      if (packet.kind === 'hello' || seat !== game.turn || packet.version !== game.version)
-        return this.send(ws,snapshot());
-      try {
-        if (packet.kind === 'roll') room.nardState = NardRules.roll(game,() => randomInt(1,7));
-        else if (packet.kind === 'move') room.nardState = NardRules.move(game,packet.from,packet.to,packet.die);
-        else return;
-      } catch { return this.send(ws,snapshot()); }
-      this.broadcastRoom(room.id,snapshot());
-      if (room.nardState.phase === 'won') {
-        const winner = room.nardState.turn === 0 ? room.seat1 : room.seat2;
-        room.status = 'ready';
-        this.broadcastRoom(room.id, {
-          type: 'room_updated', room: this.serializeRoom(room),
-          notice: `${winner.displayName} برندهٔ تخته‌نرد شد`,
-        });
-        this.broadcastLobbyState();
-      }
+      const sync = () => this.send(ws,this.nardSnapshot(room));
+      if (packet.kind === 'hello' || seat !== NardRules.actor(game) || game.phase === 'won' ||
+          packet.version !== game.version || (client.nardMatch && packet.round !== room.nardRound) ||
+          Date.now() >= room.nardDeadline) return sync();
+      let next;
+      try { next = NardRules.action(game,packet,()=>randomInt(1,7)); }
+      catch { return sync(); }
+      if (!next) return sync();
+      this.publishNard(room,next);
       return;
     }
     if (typeof msg.type === 'string' && msg.type.startsWith('nard_')) return this.backgammon.handle(ws,client,msg);
@@ -569,6 +615,7 @@ class WsHub {
         const room = {
           id: roomId,
           name: roomName,
+          nardTarget: nard ? ([1,3,5,7].includes(msg.targetScore) ? msg.targetScore : 1) : undefined,
           consoleType: nard ? 'backgammon' : (game.consoleType || 'sega'),
           game,
           hostId: user.id,
@@ -600,6 +647,9 @@ class WsHub {
         if (!room) {
           this.send(ws, { type: 'error', message: 'این اتاق دیگر وجود ندارد یا بسته شده است' });
           return;
+        }
+        if (room.nardTarget > 1 && !client.nardMatch) {
+          return this.send(ws, {type:'error', message:'برای مسابقهٔ چنددستی، برنامه را به‌روز کنید.'});
         }
         if (room.solo && room.hostId !== user.id) {
           this.send(ws, { type: 'error', message: 'میزبان در حال بازی تک‌نفره است.' });
@@ -719,9 +769,10 @@ class WsHub {
           if (!room.seat1.ready || !room.seat2.ready) return;
           room.nardRound = (room.nardRound || 0) + 1;
           room.seat1.endVote = room.seat2.endVote = false;
-          room.nardState = NardRules.start();
+          room.nardState = NardRules.match(room.nardTarget);
         }
         room.status = 'playing';
+        if (nard) this.armNard(room);
         this.broadcastRoom(roomId, {
           type: 'game_started',
           room: this.serializeRoom(room),
@@ -1293,6 +1344,10 @@ class WsHub {
     if (!room) return;
 
     const userId = client.user.id;
+    if (room.nardTarget && room.status === 'playing') {
+      this.removeDisconnectedRetroSeat(room,userId);
+      return;
+    }
     if (room.hostId === userId) {
       // Host left -> notify guest and close room (or promote guest)
       this.broadcastRoom(roomId, {
@@ -1440,6 +1495,14 @@ class WsHub {
       .sort((a,b) => (a.joinOrder || 0) - (b.joinOrder || 0))[0];
   }
 
+  recordTableDeparture(userId) {
+      User.findByIdAndUpdate(userId, { $inc: { hokmPoints: -1 } }, { new: true }).select('hokmPoints').lean().exec()
+        .then(updated => {
+          if (updated) this.sendToUser(userId, { type: 'hokm_points', points: updated.hokmPoints });
+        })
+        .catch(err => console.error('Failed to record table departure', err.message));
+  }
+
   expireCardSeat(room, userId) {
     const seat = room.seats.find(s => s.userId === userId);
     if (!seat || this.hokmRooms.get(room.id) !== room) return;
@@ -1455,13 +1518,7 @@ class WsHub {
     room.absences?.delete(userId);
     Object.assign(seat, { userId: '', displayName: '', photoUrl: '', isBot: false,
       isReady: false, isConnected: false, botRoundsPlayed: 0, level: 1 });
-    if (playing) {
-      User.findByIdAndUpdate(userId, { $inc: { hokmPoints: -1 } }, { new: true }).select('hokmPoints').lean().exec()
-        .then(updated => {
-          if (updated) this.sendToUser(userId, { type: 'hokm_points', points: updated.hokmPoints });
-        })
-        .catch(err => console.error('Failed to record Hokm departure', err.message));
-    }
+    if (playing) this.recordTableDeparture(userId);
     for (const [ws, info] of this.clients) {
       if (info.currentHokmRoomId !== room.id || info.user.id !== userId) continue;
       info.currentHokmRoomId = null;
@@ -1667,6 +1724,8 @@ class WsHub {
 
   removeDisconnectedRetroSeat(room, userId) {
     if (this.rooms.get(room.id) !== room) return;
+    if (room.nardTarget && room.status === 'playing') this.recordTableDeparture(userId);
+    clearTimeout(room.nardTimer);
     const remaining = [room.seat1, room.seat2].find(s => s && s.id !== userId &&
       [...(this.userSockets.get(s.id) || [])].some(ws => this.clients.get(ws)?.currentRoomId === room.id));
     if (remaining) {
@@ -1677,7 +1736,7 @@ class WsHub {
       room.solo = false;
       delete room.nardState;
       this.broadcastRoom(room.id, { type: 'room_updated', room: this.serializeRoom(room),
-        notice: 'صندلی بازیکن قطع‌شده آزاد شد.' });
+        notice: room.nardTarget ? 'حریف از میز خارج شد؛ شما برنده شدید.' : 'صندلی بازیکن قطع‌شده آزاد شد.' });
     } else {
       this.broadcastRoom(room.id, { type: 'room_closed', message: 'میز بسته شد.' });
       this.rooms.delete(room.id);
@@ -1694,14 +1753,15 @@ class WsHub {
   allowRetroReconnect(room, userId) {
     if (room.seat2?.id === userId) this.sendSegaPeer(room, room.seat1.id, { type: 'remote_pad_input', controller: 2, mask: 0 });
     if (this.disconnectTimers.get(userId)?.roomId === room.id) return;
-    const pending = { roomId: room.id, until: Date.now() + 60000 };
+    const grace = room.nardState ? HOKM_ABSENCE_MS : 60000;
+    const pending = { roomId: room.id, until: Date.now() + grace };
     pending.expire = () => {
       if (this.disconnectTimers.get(userId) !== pending) return;
       this.disconnectTimers.delete(userId);
       if (room.seat1?.id === userId || room.seat2?.id === userId) this.removeDisconnectedRetroSeat(room, userId);
     };
     this.disconnectTimers.set(userId, pending);
-    pending.timer = setTimeout(pending.expire, 60000);
+    pending.timer = setTimeout(pending.expire, grace);
   }
 
   onClose(ws) {

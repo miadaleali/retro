@@ -102,6 +102,44 @@ const Backgammon = (() => {
     }
     return legal(g).sort((a,b)=>score(b)-score(a))[0];
   }
-  return {start,legal,move,roll,bot,BAR,OFF};
+  function match(target = 1) {
+    return {...start(), target, score:[0,0], cube:1, owner:-1, offered:false,
+      crawford:target === 1, usedCrawford:target === 1, missed:[0,0], counted:false};
+  }
+  function actor(g) { return g.offered ? 1-g.turn : g.turn; }
+  function canDouble(g) {
+    return g.phase === 'roll' && !g.offered && !g.crawford && g.cube < 64 &&
+      (g.owner === -1 || g.owner === g.turn);
+  }
+  function nextHand(g) {
+    const crawford = !g.usedCrawford && g.score.includes(g.target-1);
+    return {...match(g.target), score:g.score, missed:g.missed, version:g.version+1,
+      crawford, usedCrawford:g.usedCrawford || crawford};
+  }
+  function action(g,packet,pick,automatic=false) {
+    const seat = actor(g);
+    let next;
+    if (g.offered) {
+      if (packet.kind === 'take') {
+        next = {...g, offered:false, owner:seat, cube:g.cube*2, version:g.version+1};
+      } else if (packet.kind === 'drop') {
+        next = {...g, offered:false, phase:'won', win:1, last:null, version:g.version+1};
+      } else return null;
+    } else if (packet.kind === 'double' && canDouble(g)) {
+      next = {...g, offered:true, last:null, version:g.version+1};
+    } else if (packet.kind === 'roll') next = roll(g,pick);
+    else if (packet.kind === 'move') next = move(g,packet.from,packet.to,packet.die);
+    else return null;
+    next.missed = g.missed.slice();
+    if (!automatic) next.missed[seat] = 0;
+    else if (!g.counted) next.missed[seat]++;
+    next.counted = automatic && actor(next) === seat && next.phase === 'move';
+    if (next.phase === 'won') {
+      next.score = g.score.slice();
+      next.score[next.turn] += next.win * next.cube;
+    }
+    return next;
+  }
+  return {start,legal,move,roll,bot,BAR,OFF,match,actor,canDouble,nextHand,action};
 })();
 if (typeof module!=='undefined') module.exports=Backgammon;
