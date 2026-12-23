@@ -220,9 +220,13 @@ class MainActivity : ComponentActivity() {
                         AppScreen.IN_GAME -> androidx.compose.runtime.key(appController.currentRoom?.id, appController.myController) {
                             SegaGameplayScreen(controller = appController)
                         }
-                        AppScreen.HOKM_LOBBY -> HokmLobbyScreen(controller = appController)
+                        AppScreen.HOKM_LOBBY -> if (appController.menchLobby) MenchLobby(appController) else HokmLobbyScreen(controller = appController)
                         AppScreen.HOKM_WAITING_ROOM -> HokmWaitingRoomScreen(controller = appController)
-                        AppScreen.HOKM_GAME -> if (appController.currentHokmRoom?.shelem != null) ShelemTableScreen(appController) else HokmGameplayScreen(controller = appController)
+                        AppScreen.HOKM_GAME -> when {
+                            appController.currentHokmRoom?.mench == true -> MenchScreen(appController)
+                            appController.currentHokmRoom?.shelem != null -> ShelemTableScreen(appController)
+                            else -> HokmGameplayScreen(controller = appController)
+                        }
                     }
 
                     // Edit Own Profile Modal (Accessible anytime from User Section in Top Bar or Profile Dialog)
@@ -477,7 +481,8 @@ class MainActivity : ComponentActivity() {
     private fun applySystemBarsAndOrientation(screen: AppScreen) {
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (screen == AppScreen.BACKGAMMON_GAME) {
+        if (screen == AppScreen.BACKGAMMON_GAME ||
+            (screen == AppScreen.HOKM_GAME && appController.currentHokmRoom?.mench == true)) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else if (screen == AppScreen.IN_GAME) {

@@ -98,9 +98,9 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
     var passwordSeat by remember { mutableIntStateOf(-1) }
     var roomPasswordInput by remember { mutableStateOf("") }
 
-    val gameName = if (nard) "تخته‌نرد" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
     val rooms = if (nard) controller.activeRooms.filter { it.isNard }.map { it.tableInfo() }
-        else controller.hokmRooms.filter { it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
+        else controller.hokmRooms.filter { it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
     val myUserId = controller.currentUser?.id ?: ""
     val myOpenRoom = remember(rooms.toList(), myUserId) {
         if (myUserId.isBlank()) null
@@ -227,7 +227,7 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
                                     .padding(8.dp)
                             ) {
                                 ShahsaraAssetImage(
-                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
+                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
                                     contentDescription = "$gameName",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit
@@ -378,7 +378,7 @@ internal fun HokmRoomRowCard(
         }
 
         if (room.status == "playing") {
-            Text(if (room.nard) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
+            Text(if (room.nard || room.mench) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
                 style = SegaTypography.BodyBold, color = SegaColors.TextPrimary)
         }
         Spacer(Modifier.height(8.dp))
@@ -388,7 +388,7 @@ internal fun HokmRoomRowCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             room.seats.forEach { slot ->
-                val teamColor = if (slot.seatIndex % 2 == 0) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed
+                val teamColor = if (room.mench) menchColors[slot.seatIndex] else if (slot.seatIndex % 2 == 0) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed
                 val borderCol = if (slot.isOccupied && !slot.isConnected) HokmCasinoColors.AwayYellow else teamColor.copy(alpha = 0.6f)
                 Box(
                     modifier = Modifier
@@ -443,9 +443,10 @@ fun CreateHokmRoomDialog(
     nard: Boolean = false,
     onDismiss: () -> Unit
 ) {
+    val mench = !nard && controller.menchLobby
     val shelem = !nard && controller.shelemLobby
     val spades = !nard && controller.spadesLobby
-    val gameName = if (nard) "تخته‌نرد" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
     var jokers by remember { mutableStateOf(true) }
     var aerial by remember { mutableStateOf(false) }
     var threePass by remember { mutableStateOf(false) }
@@ -457,7 +458,7 @@ fun CreateHokmRoomDialog(
     var isPrivate by remember { mutableStateOf(controller.savedHokmIsPrivate) }
     var password by remember { mutableStateOf(controller.savedHokmPassword) }
     var chatEnabled by remember { mutableStateOf(controller.savedHokmChatEnabled) }
-    var voiceEnabled by remember { mutableStateOf(nard || controller.savedHokmVoiceEnabled) }
+    var voiceEnabled by remember { mutableStateOf(nard || mench || controller.savedHokmVoiceEnabled) }
 
     SegaModalDialog(
         title = "ساخت میز جدید $gameName شاه‌سرا",
@@ -474,7 +475,9 @@ fun CreateHokmRoomDialog(
         )
 
         if (nard) NardTargetPicker(selectedHandCount) { selectedHandCount = it }
-        else {
+        else if (mench) {
+            Text("۴ رنگ، هر رنگ ۴ مهره. ربات‌ها جای بازیکنان غایب بازی می‌کنند.", style = SegaTypography.Body)
+        } else {
             if (shelem) {
                 ShelemSwitch("بازی با جوکر", jokers) { jokers = it; selectedHandCount = 400 }
                 ShelemSwitch("شلم هوایی", aerial) { aerial = it }
@@ -579,7 +582,7 @@ fun CreateHokmRoomDialog(
                 iconTint = SegaColors.SegaBlueGlow
             )
             SegaSwitchRow(
-                title = "گفتگوی صوتی همزمان با یار و رقبا",
+                title = if (mench) "گفتگوی صوتی بازیکنان" else "گفتگوی صوتی همزمان با یار و رقبا",
                 checked = voiceEnabled,
                 onCheckedChange = { voiceEnabled = it },
                 icon = Icons.Default.Mic,
@@ -610,7 +613,7 @@ fun CreateHokmRoomDialog(
             )
             SegaButton(
                 text = "ساخت میز و ورود به اتاق",
-                enabled = !nard || (controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
+                enabled = (!nard && !mench) || (controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
                 icon = Icons.Default.AddCircleOutline,
                 containerColor = SegaColors.SegaBlue,
                 contentColor = Color.White,
@@ -689,7 +692,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
                     val slot = room.seats.getOrElse(index) { HokmPlayerSlot(index) }
                     HokmWaitingSeatCard(
                         slot = slot,
-                        teamColor = if (offset % 2 == 0) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed,
+                        teamColor = if (room.mench) menchColors[index] else if (offset % 2 == 0) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed,
                         isMe = index == mySeat,
                         bubbleText = controller.hokmSeatBubbles[index],
                         onClickEmpty = {
@@ -773,79 +776,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
 
     // ─── 2. INVITE FRIENDS TO HOKM ROOM MODAL ───────────────────────────────
     if (showInviteFriendsModal) {
-        SegaModalDialog(
-            title = "دعوت از لیست دوستان",
-            subtitle = "دوستان خود را به این میز ${room.gameName} دعوت کنید",
-            icon = Icons.Default.GroupAdd,
-            onDismiss = { showInviteFriendsModal = false }
-        ) {
-            if (controller.friendsList.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "لیست دوستان شما هنوز خالی است. می‌توانید از چت عمومی روی نام بازیکنان بزنید و آن‌ها را به لیست دوستان اضافه کنید.",
-                        style = SegaTypography.Caption,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 240.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(controller.friendsList) { friend ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(SegaDimens.ShapeMd)
-                                .background(SegaColors.SurfacePrimary)
-                                .border(1.dp, SegaColors.BorderSubtle, SegaDimens.ShapeMd)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SegaAvatar(
-                                    displayName = friend.displayName,
-                                    avatarColorHex = friend.avatarColor,
-                                    photoUrl = friend.photoUrl,
-                                    size = 36.dp,
-                                    isOnline = friend.online
-                                )
-                                Column {
-                                    Text(friend.displayName, style = SegaTypography.BodyBold)
-                                    Text(
-                                        text = if (friend.online) "آنلاین" else "آفلاین",
-                                        color = if (friend.online) SegaColors.EmeraldSuccess else SegaColors.TextMuted,
-                                        fontSize = 10.5.sp
-                                    )
-                                }
-                            }
-                            SegaButton(
-                                text = "دعوت به میز",
-                                icon = Icons.AutoMirrored.Filled.Send,
-                                onClick = {
-                                    if (room.nard) controller.inviteFriendToRoom(friend.id) else controller.inviteFriendToHokmRoom(friend.id)
-                                    showInviteFriendsModal = false
-                                },
-                                containerColor = SegaColors.SegaBlue,
-                                height = 36.dp,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        TableInviteDialog(controller, room) { showInviteFriendsModal = false }
     }
 
     // ─── 3. WAITING ROOM LOBBY CHAT MODAL ───────────────────────────────────
@@ -862,7 +793,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
         val isSeatedMe = seated.userId == controller.currentUser?.id
         SegaModalDialog(
             title = seated.displayName ?: "بازیکن",
-            subtitle = if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
+            subtitle = if (room.mench) menchNames[seated.seatIndex] else if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
             icon = Icons.Default.Person,
             onDismiss = { clickedSeatedPlayer = null }
         ) {
@@ -2084,6 +2015,83 @@ private fun SpadesBidPicker(onBid: (Int) -> Unit) {
                         .clip(RoundedCornerShape(8.dp)).background(SegaColors.SurfaceElevated)
                         .clickable { onBid(value) }, contentAlignment = Alignment.Center) {
                         Text("$value", style = SegaTypography.BodyBold, color = SegaColors.TextPrimary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TableInviteDialog(controller: SegaAppController, room: HokmRoomInfo, onDismiss: () -> Unit) {
+    SegaModalDialog(
+        title = "دعوت از لیست دوستان",
+        subtitle = "دوستان خود را به این میز ${room.gameName} دعوت کنید",
+        icon = Icons.Default.GroupAdd,
+        onDismiss = { onDismiss() }
+    ) {
+        if (controller.friendsList.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "لیست دوستان شما هنوز خالی است. می‌توانید از چت عمومی روی نام بازیکنان بزنید و آن‌ها را به لیست دوستان اضافه کنید.",
+                    style = SegaTypography.Caption,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(controller.friendsList) { friend ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(SegaDimens.ShapeMd)
+                            .background(SegaColors.SurfacePrimary)
+                            .border(1.dp, SegaColors.BorderSubtle, SegaDimens.ShapeMd)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SegaAvatar(
+                                displayName = friend.displayName,
+                                avatarColorHex = friend.avatarColor,
+                                photoUrl = friend.photoUrl,
+                                size = 36.dp,
+                                isOnline = friend.online
+                            )
+                            Column {
+                                Text(friend.displayName, style = SegaTypography.BodyBold)
+                                Text(
+                                    text = if (friend.online) "آنلاین" else "آفلاین",
+                                    color = if (friend.online) SegaColors.EmeraldSuccess else SegaColors.TextMuted,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                        SegaButton(
+                            text = "دعوت به میز",
+                            icon = Icons.AutoMirrored.Filled.Send,
+                            onClick = {
+                                if (room.nard) controller.inviteFriendToRoom(friend.id) else controller.inviteFriendToHokmRoom(friend.id)
+                                onDismiss()
+                            },
+                            containerColor = SegaColors.SegaBlue,
+                            height = 36.dp,
+                            fontSize = 11.sp
+                        )
                     }
                 }
             }

@@ -138,6 +138,21 @@ class SegaAppController(context: Context) {
     private var shelemOperation = 0L
     private data class FlagIntent(val match: String, val round: Int, val color: String, val raised: Boolean)
     private var roomFlagIntent: FlagIntent? = null
+    var menchLobby by mutableStateOf(false)
+    private var serverSupportsMench = false
+    var menchState by mutableStateOf<JSONObject?>(null)
+        private set
+    var menchDeadline by mutableStateOf(0L)
+        private set
+
+    fun menchAction(state: JSONObject, piece: Int? = null) {
+        val room = currentHokmRoom ?: return
+        if (!room.mench || !canPlayHokm || state !== menchState) return
+        sendWsJson(JSONObject().put("type", "mench_action").put("roomId", room.id)
+            .put("match", state.getString("match")).put("version", state.getInt("version"))
+            .put("action", if (piece == null) "roll" else "move").put("piece", piece))
+    }
+
     var spadesLobby by mutableStateOf(false)
     private var serverSupportsSpades = false
     var shelemLobby by mutableStateOf(false)
@@ -722,7 +737,7 @@ class SegaAppController(context: Context) {
         if (authToken.isBlank()) return
         socketSession = java.util.UUID.randomUUID().toString()
         val req = Request.Builder()
-            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
+            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
             .build()
 
         sessionNetwork = appContext.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork
@@ -964,6 +979,13 @@ class SegaAppController(context: Context) {
             "nard_shared_state" -> if (currentRoom?.isNard == true && currentRoom?.id==obj.optString("roomId")) {
                 obj.optJSONObject("packet")?.let { onNardPacket?.invoke(it) }
             }
+            "mench_state" -> {
+                val room = currentHokmRoom ?: return
+                if (!room.mench || room.id != obj.optString("roomId")) return
+                menchDeadline = android.os.SystemClock.elapsedRealtime() + obj.optLong("remaining")
+                menchState = obj.optJSONObject("state") ?: return
+                currentScreen = AppScreen.HOKM_GAME
+            }
             "shelem_state" -> {
                 val r = parseHokmRoom(obj.optJSONObject("room") ?: return)
                 if (r.id != currentHokmRoom?.id) return
@@ -1104,6 +1126,10 @@ class SegaAppController(context: Context) {
         val hkArr = obj.optJSONArray("hokmRooms")
         if (hkArr != null) {
             hokmRooms.clear()
+            serverSupportsMench = obj.has("menchRooms")
+            obj.optJSONArray("menchRooms")?.let { tables ->
+                for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
+            }
             serverSupportsSpades = obj.has("spadesRooms")
             obj.optJSONArray("spadesRooms")?.let { tables ->
                 for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
@@ -1132,7 +1158,7 @@ class SegaAppController(context: Context) {
             if (s.seatIndex in 0..3) seats[s.seatIndex] = s
         }
         val rawName = o.optString("name", "میز حکم")
-        val label = if (!o.optBoolean("spades") && o.optJSONObject("shelemRules") == null) ShelemRoomLabel.parse(rawName) else null
+        val label = if (!o.optBoolean("mench") && !o.optBoolean("spades") && o.optJSONObject("shelemRules") == null) ShelemRoomLabel.parse(rawName) else null
         return HokmRoomInfo(
             id = o.optString("id"),
             name = label?.name ?: rawName,
@@ -1144,6 +1170,7 @@ class SegaAppController(context: Context) {
             voiceEnabled = o.optBoolean("voiceEnabled", true),
             status = o.optString("status", "waiting"),
             seats = seats,
+            mench = o.optBoolean("mench"),
             spades = o.optBoolean("spades"),
             usesRoomShelem = label != null,
             shelem = label?.rules ?: o.optJSONObject("shelemRules")?.let { ShelemRules(it.optBoolean("jokers"), it.optBoolean("aerial"), it.optBoolean("threePass")) },
@@ -1163,6 +1190,10 @@ class SegaAppController(context: Context) {
         voiceEnabled: Boolean,
         shelem: ShelemRules? = null
     ) {
+        if (menchLobby && !serverSupportsMench) {
+            showToast("برای ساخت میز منچ، سرور باشگاه باید به‌روز شود.")
+            return
+        }
         if (spadesLobby && !serverSupportsSpades) {
             showToast("برای ساخت میز اسپیدز، سرور باشگاه باید به‌روز شود.")
             return
@@ -1172,7 +1203,7 @@ class SegaAppController(context: Context) {
         } else roomName
         // Persist user's room creation settings for next time
         if (spadesLobby) savedSpadesTarget = targetScore
-        else if (shelem == null) savedHokmHandCount = targetScore
+        else if (!menchLobby && shelem == null) savedHokmHandCount = targetScore
         savedHokmMinLevel = minLevel
         savedHokmIsPrivate = isPrivate
         savedHokmPassword = password
@@ -1182,6 +1213,7 @@ class SegaAppController(context: Context) {
 
         sendWsJson(JSONObject().apply {
             put("type", "create_hokm_room")
+            if (menchLobby) put("gameType", "mench")
             if (spadesLobby) put("gameType", "spades")
             if (shelem != null && serverSupportsShelem) {
                 put("gameType", "shelem")
@@ -1478,11 +1510,13 @@ class SegaAppController(context: Context) {
     }
 
     private fun selectCardLobby(room: HokmRoomInfo) {
+        menchLobby = room.mench
         spadesLobby = room.spades
         shelemLobby = room.shelem != null
     }
 
     private fun enterHokmWaitingRoom(room: HokmRoomInfo) {
+        menchState = null
         finishedShelemRoom = null
         clearRoomShelem()
         selectCardLobby(room)
@@ -1520,7 +1554,7 @@ class SegaAppController(context: Context) {
             runRoomShelem("start", myHokmSeat)
             return
         }
-        if (room.shelem != null) {
+        if (room.mench || room.shelem != null) {
             sendWsJson(JSONObject().put("type", "start_hokm_game"))
             return
         }
@@ -1549,6 +1583,7 @@ class SegaAppController(context: Context) {
     }
 
     private fun leaveHokmRoomAfterRemoval() {
+        menchState = null
         finishedShelemRoom = null
         clearRoomShelem()
         hokmActionJob?.cancel()

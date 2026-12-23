@@ -79,6 +79,19 @@ class ConsoleUiTest {
         ui.onNodeWithText("میزهای آنلاین حکم").assertDoesNotExist()
     }
 
+    @Test fun menchOpensItsOwnLobbyWithFriendsAndChat() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent {
+            if (c.currentScreen == AppScreen.HOKM_LOBBY && c.menchLobby) MenchLobby(c)
+            else ArcadeLibrary(c)
+        }
+        ui.onNodeWithText("منچ").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین منچ").assertIsDisplayed()
+        ui.onNodeWithText("دوستان").assertIsDisplayed()
+        ui.onNodeWithText("گفتگوی باشگاه").assertIsDisplayed()
+        ui.onNodeWithText("میزهای آنلاین حکم").assertDoesNotExist()
+    }
+
     @Test fun clubMenu() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent { Box(Modifier.fillMaxSize().safeDrawingPadding()) { ConsoleHubScreen(c) } }

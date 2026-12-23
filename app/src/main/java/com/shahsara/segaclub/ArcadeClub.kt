@@ -113,7 +113,7 @@ internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = M
     val retro = SHAHSARA_RETRO_GAMES.first { it.isSegaConsole }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!featured) Text("بازی‌ها", style = SegaTypography.Headline)
-        val cards = listOf("hokm", "shelem", "spades", "backgammon").map { id ->
+        val cards = listOf("hokm", "shelem", "spades", "backgammon", "mench").map { id ->
             SHAHSARA_CARD_GAMES.first { it.id == id }
         }
         GameGrid(listOf(retro) + cards, controller)
@@ -142,7 +142,8 @@ private fun GameGrid(games: List<ShahsaraGameCatalogItem>, controller: SegaAppCo
                         val console = RetroConsole.entries.firstOrNull { it.key == game.id }
                         when {
                             game.id == "backgammon" -> controller.currentScreen = AppScreen.BACKGAMMON
-                            game.id in listOf("hokm", "shelem", "spades") -> {
+                            game.id in listOf("hokm", "shelem", "spades", "mench") -> {
+                                controller.menchLobby = game.id == "mench"
                                 controller.spadesLobby = game.id == "spades"
                                 controller.shelemLobby = game.id == "shelem"
                                 controller.currentScreen = AppScreen.HOKM_LOBBY

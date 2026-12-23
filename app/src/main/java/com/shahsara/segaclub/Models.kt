@@ -209,8 +209,8 @@ val SHAHSARA_CARD_GAMES = listOf(
     ),
     ShahsaraGameCatalogItem(
         id = "mench",
-        titleFa = "منچ ۳ بعدی",
-        subtitleFa = "LUDO 3D",
+        titleFa = "منچ",
+        subtitleFa = "LUDO",
         iconAsset = "game_icons/mench.png"
     ),
     ShahsaraGameCatalogItem(
