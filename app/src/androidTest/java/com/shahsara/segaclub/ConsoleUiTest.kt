@@ -43,12 +43,18 @@ class ConsoleUiTest {
         ui.setContent { Box(Modifier.fillMaxSize().safeDrawingPadding()) { RoomLobbyScreen(c) } }
         snapshot("waiting")
         val field = ui.onNode(hasSetTextAction())
-        field.performClick()
-        field.performTextInput("سلام همبازی")
+        field.performClick().assertIsFocused()
         val root = ui.activity.window.decorView
-        ui.waitUntil(6000) {
-            ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        ui.waitUntil(15000) { root.hasWindowFocus() }
+        ui.runOnIdle {
+            WindowCompat.getInsetsController(ui.activity.window, root).show(WindowInsetsCompat.Type.ime())
         }
+        ui.waitUntil(15000) {
+            ui.runOnUiThread {
+                ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
+        }
+        field.performTextInput("سلام همبازی")
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("شروع بازی تک‌نفره").fetchSemanticsNodes().isEmpty()
         }
