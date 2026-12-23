@@ -921,16 +921,14 @@ private fun ProfileWizardContent(
 @Composable
 fun ConsoleHubScreen(controller: SegaAppController) {
     var tab by rememberSaveable { mutableStateOf(ClubTab.Home) }
-    var chat by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     val user = controller.currentUser
     fun navigate(next: ClubTab) {
-        chat = false
         if (next == ClubTab.Friends || tab == ClubTab.Friends) controller.activePrivateChatFriend = null
         if (next == ClubTab.Friends) controller.fetchFriends()
         tab = next
     }
-    androidx.activity.compose.BackHandler(enabled = chat || tab != ClubTab.Home) {
+    androidx.activity.compose.BackHandler(enabled = tab != ClubTab.Home) {
         if (tab == ClubTab.Friends && controller.activePrivateChatFriend != null) {
             controller.activePrivateChatFriend = null
         } else navigate(ClubTab.Home)
@@ -941,49 +939,19 @@ fun ConsoleHubScreen(controller: SegaAppController) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val page = Modifier.fillMaxSize().padding(horizontal = SegaDimens.md, vertical = SegaDimens.sm)
                 when (tab) {
-                    ClubTab.Home -> if (chat) {
-                        Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SegaOutlinedButton("بازگشت به خانه", { chat = false }, icon = Icons.AutoMirrored.Filled.ArrowForward)
-                            ClubChatPanel(controller, Modifier.weight(1f), draft, { draft = it }) {
-                                controller.joinHokmRoom(it)
-                            }
-                        }
-                    } else {
-                        Column(Modifier.fillMaxSize()) {
-                            PalaceBanner("باشگاه شاه‌سرا", "آرکید و بازی‌های کارتی")
-                            Row(Modifier.fillMaxWidth().padding(horizontal = SegaDimens.md),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                SegaAvatar(user?.displayName.orEmpty(), user?.avatarColor ?: "#2563EB",
-                                    modifier = Modifier.clickable { navigate(ClubTab.Profile) },
-                                    photoUrl = user?.photoUrl.orEmpty(), size = 38.dp)
-                                Text(user?.displayName?.ifBlank { user.username } ?: "بازیکن",
-                                    Modifier.weight(1f), style = SegaTypography.Title,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                SegaOutlinedButton("گفت‌وگو", { chat = true }, icon = talkIcon)
-                            }
-                            ArcadeLibrary(controller, Modifier.weight(1f).fillMaxWidth().padding(SegaDimens.md),
-                                featured = true)
-                        }
+                    ClubTab.Chat -> ClubChatPanel(controller, page, draft, { draft = it }) {
+                        controller.joinHokmRoom(it)
+                    }
+                    ClubTab.Home -> Column(Modifier.fillMaxSize()) {
+                        PalaceBanner("باشگاه شاه‌سرا", "آرکید و بازی‌های کارتی")
+                        ArcadeLibrary(controller, Modifier.weight(1f).fillMaxWidth().padding(SegaDimens.md),
+                            featured = true)
                     }
                     ClubTab.Games -> ArcadeLibrary(controller, page)
                     ClubTab.Friends -> FriendsAndPrivateChatModalDialog(controller, inline = true,
                         onDismiss = { navigate(ClubTab.Home) })
                     ClubTab.Settings -> ClubSettings(controller, page)
-                    ClubTab.Profile -> Column(page.verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("پروفایل من", style = SegaTypography.Headline)
-                        if (user != null) {
-                            SegaAvatar(user.displayName, user.avatarColor, photoUrl = user.photoUrl, size = 94.dp)
-                            Text(user.displayName.ifBlank { user.username }, style = SegaTypography.Title)
-                            Text("@${user.username}", style = SegaTypography.Caption)
-                            Text(user.bio, style = SegaTypography.Body)
-                            Text("${user.gamesPlayed} بازی   ·   ${user.wins} برد", style = SegaTypography.BodyBold)
-                            SegaButton("ویرایش پروفایل", { controller.showEditProfileModal = true },
-                                icon = Icons.Default.ManageAccounts)
-                        }
-                    }
+
                 }
             }
             Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -998,6 +966,21 @@ private fun ClubSettings(controller: SegaAppController, modifier: Modifier) {
     var otp by rememberSaveable { mutableStateOf("") }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("تنظیمات باشگاه", style = SegaTypography.Headline)
+        controller.currentUser?.let { user ->
+            SegaSurfaceCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SegaAvatar(user.displayName, user.avatarColor, photoUrl = user.photoUrl, size = 58.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(user.displayName.ifBlank { user.username }, style = SegaTypography.Title)
+                        Text("@${user.username}", style = SegaTypography.Caption)
+                        Text("${user.gamesPlayed} بازی   ·   ${user.wins} برد", style = SegaTypography.BodyBold)
+                    }
+                }
+                Text(user.bio, style = SegaTypography.Body, modifier = Modifier.padding(vertical = 8.dp))
+                SegaButton("ویرایش پروفایل", { controller.showEditProfileModal = true },
+                    icon = Icons.Default.ManageAccounts)
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (SegaColors.isDark) Icons.Default.DarkMode else Icons.Default.LightMode, null,
                 tint = SegaColors.SegaBlueGlow)

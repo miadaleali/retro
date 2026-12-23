@@ -478,8 +478,7 @@ class MainActivity : ComponentActivity() {
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (screen == AppScreen.BACKGAMMON_GAME) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-            insetsController.hide(WindowInsetsCompat.Type.navigationBars())
-            insetsController.show(WindowInsetsCompat.Type.statusBars())
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else if (screen == AppScreen.IN_GAME) {
             if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

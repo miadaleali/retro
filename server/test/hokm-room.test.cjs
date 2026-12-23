@@ -634,3 +634,34 @@ test('Spades uses separate listings, compatible seats, private join and shared t
   await guest.send('hokm_table_chat', { text: 'ready' });
   assert.equal(host.last('hokm_table_chat_message').message.text, 'ready');
 });
+
+test('backgammon readiness, mutual end vote, stale flags, surrender and host moderation', async () => {
+  const { hub, player } = club();
+  const host = player('white'), guest = player('black');
+  await host.send('create_room', {gameId:'backgammon'});
+  const room = [...hub.rooms.values()][0];
+  const roomId = room.id;
+  await guest.send('join_room', {roomId});
+  const act = (who, action, value = true, round = room.nardRound) =>
+    who.send('nard_table', {roomId, action, value, round, target:'black'});
+  await act(guest, 'ready', false);
+  await host.send('start_game');
+  assert.equal(room.status, 'ready');
+  await act(guest, 'ready');
+  await host.send('start_game');
+  await act(host, 'red');
+  assert.equal(room.status, 'playing');
+  assert.equal(guest.last('room_updated').room.seat1.endVote, true);
+  await act(guest, 'red');
+  assert.equal(room.status, 'ready');
+  await host.send('start_game');
+  await act(host, 'white', true, 1);
+  assert.equal(room.status, 'playing');
+  await act(guest, 'white');
+  assert.equal(room.status, 'ready');
+  assert.match(host.last('room_updated').notice, /white/);
+  await act(guest, 'kick');
+  assert.ok(room.seat2);
+  await act(host, 'kick');
+  assert.equal(room.seat2, null);
+});

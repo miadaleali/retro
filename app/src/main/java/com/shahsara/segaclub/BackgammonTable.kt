@@ -1,6 +1,10 @@
 package com.shahsara.segaclub
 
+import android.media.AudioAttributes
+import android.media.SoundPool
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -10,8 +14,20 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?) {
+internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wide: Boolean,
+                             actions: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val pool = remember {
+        SoundPool.Builder().setMaxStreams(3).setAudioAttributes(AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()).build()
+    }
+    val sounds = remember(pool) {
+        listOf(R.raw.nard_dice, R.raw.nard_checker, R.raw.nard_capture).map { pool.load(context, it, 1) }
+    }
+    DisposableEffect(pool) { onDispose { pool.release() } }
     val mode = controller.nardMode
     val seat = if (room == null) 0 else controller.myController - 1
     val peerHost = room != null && !controller.nardServerRules && seat == 0
@@ -32,6 +48,14 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?) {
     val enabled = mine && ready && connected && !pending
     fun broadcast() = controller.sendNardPacket(JSONObject().put("kind","state").put("game",game.snapshot()))
     fun accept(next: NardGame) {
+        if (controller.nardSound && ready && next.version == game.version + 1) {
+            val effect = when {
+                next.last == null -> 0
+                next.bar.sum() > game.bar.sum() -> 2
+                else -> 1
+            }
+            pool.play(sounds[effect], .74f, .74f, 1, 0, 1f)
+        }
         game = next
         pending = false
         if (authority) prefs.edit().putString(key, next.snapshot().toString()).apply()
@@ -105,7 +129,7 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?) {
         game.phase == NardPhase.WON -> "${names[game.turn]} برنده شد"
         game.phase == NardPhase.OPENING -> if (game.dice.isEmpty()) "تاس آغاز" else "تاس مساوی شد · دوباره بریزید"
         game.phase == NardPhase.ROLL && game.passed -> "راه بسته بود · نوبت ${names[game.turn]}"
-        selected != null && enabled -> "مقصد پیکان را انتخاب کنید"
+        selected != null && enabled -> "خانهٔ روشن را انتخاب کنید"
         else -> "نوبت ${names[game.turn]}"
     }
     val bear = moves.firstOrNull { it.from == selected && it.to == 25 }
@@ -129,10 +153,18 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?) {
             else selected = point.takeIf { enabled && it != selected && moves.any { m -> m.from == it } }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth > maxHeight * 1.35f) Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
+    Box(Modifier.fillMaxSize()) {
+        if (wide) Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
             board(Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(150.dp).padding(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) { hud() }
+            Column(Modifier.width(146.dp).verticalScroll(rememberScrollState()).padding(3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                hud()
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 3) { actions() }
+                if (room != null) controller.roomChat.lastOrNull()?.let {
+                    Text("${it.senderName} · ${it.text}", style = SegaTypography.Caption, maxLines = 2)
+                }
+            }
         } else Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
             board(Modifier.weight(1f).fillMaxWidth())
             hud()

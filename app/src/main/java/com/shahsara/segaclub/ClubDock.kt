@@ -35,7 +35,7 @@ internal enum class ClubTab(val title: String, val icon: ImageVector) {
     Friends("دوستان", Icons.Rounded.People),
     Home("خانه", Icons.Rounded.Home),
     Settings("تنظیمات", Icons.Rounded.Settings),
-    Profile("پروفایل", Icons.Rounded.Person)
+    Chat("چت", Icons.Rounded.Forum)
 }
 
 @Composable

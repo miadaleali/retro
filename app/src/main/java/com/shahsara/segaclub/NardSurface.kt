@@ -3,6 +3,8 @@ package com.shahsara.segaclub
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -90,6 +92,13 @@ internal fun NardSurface(game: NardGame, selected: Int?, moves: List<NardMove>, 
     val play by rememberUpdatedState(commit)
     var lifted by remember(game,moves) { mutableStateOf<Int?>(null) }
     var finger by remember { mutableStateOf(Offset.Zero) }
+    val pulse = remember { Animatable(.3f) }
+    LaunchedEffect(selected, moves) {
+        if (selected != null && moves.isNotEmpty()) {
+            pulse.snapTo(.3f)
+            pulse.animateTo(.95f, infiniteRepeatable(tween(520), RepeatMode.Reverse))
+        }
+    }
     val sessionSalt = remember(game.version == 0) { Random.nextInt() }
     var rollVersion by remember { mutableIntStateOf(game.version) }
     val seed = if (game.last == null) game.version else rollVersion
@@ -183,10 +192,17 @@ internal fun NardSurface(game: NardGame, selected: Int?, moves: List<NardMove>, 
                     }
                     val source=lifted ?: selected
                     if(source != null) {
-                        val origin=place(source,count(game,source,game.turn)-1,count(game,source,game.turn),game.turn)
-                        for(to in moves.filter { it.from==source }.map { it.to }.distinct()) {
-                            val n=if(to==25) game.off[game.turn] else (game.points[to]*(if(game.turn==0) 1 else -1)).coerceAtLeast(0)
-                            arrow(origin,place(to,n,n+1,game.turn),game.turn)
+                        val glow = if (game.turn == 0) Color(0xFFFFDB65) else Color(0xFF66FFEE)
+                        for (to in moves.filter { it.from == source }.map { it.to }.distinct()) {
+                            val x = if (to == 25) 1021f else nardFileX(to)
+                            val top = if (to == 25) game.turn == 1 else to >= 12
+                            val bounds = Offset(x - 31f, if (top) 27f else 328f)
+                            val area = Size(62f, 245f)
+                            drawRoundRect(glow.copy(alpha = pulse.value * .37f), bounds, area, CornerRadius(17f))
+                            drawRoundRect(glow.copy(alpha = pulse.value), bounds, area,
+                                CornerRadius(17f), style = Stroke(5f))
+                            val hovered = lifted != null && nardHitPoint(finger.x, finger.y, game.turn) == to
+                            drawCircle(glow, if (hovered) 17f else 9f, Offset(x, if (top) 253f else 347f))
                         }
                     }
                     if (flight != null) {
@@ -215,17 +231,3 @@ internal fun NardSurface(game: NardGame, selected: Int?, moves: List<NardMove>, 
 }
 
 private data class Cast(val landing:Offset,val travel:Float,val height:Float,val spin:Float,val tilt:Float)
-
-private fun DrawScope.arrow(from:Offset,to:Offset,side:Int) {
-    val bend=Offset((from.x+to.x)/2,(from.y+to.y)/2+(if(from.y>300f) -1 else 1)*55f)
-    val tangent=to-bend
-    val unit=tangent/tangent.getDistance().coerceAtLeast(1f)
-    val tail=from+(bend-from)/((bend-from).getDistance().coerceAtLeast(1f))*18f
-    val path=Path().apply { moveTo(tail.x,tail.y);quadraticBezierTo(bend.x,bend.y,to.x,to.y) }
-    drawPath(path,Color.Black.copy(alpha=.65f),style=Stroke(8f,cap=StrokeCap.Round))
-    val accent=if(side==0) Color(0xFFFFDC86) else Color(0xFF8AFFF0)
-    drawPath(path,accent,style=Stroke(4f,cap=StrokeCap.Round))
-    val base=to-unit*17f
-    val cross=Offset(-unit.y,unit.x)*9f
-    drawPath(Path().apply {moveTo(to.x,to.y);lineTo(base.x+cross.x,base.y+cross.y);lineTo(base.x-cross.x,base.y-cross.y);close()},accent)
-}

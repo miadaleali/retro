@@ -111,105 +111,61 @@ internal fun ClubNavigation(chat: Boolean, selectChat: (Boolean) -> Unit, librar
 @Composable
 internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = Modifier, featured: Boolean = false) {
     val retro = SHAHSARA_RETRO_GAMES.first { it.isSegaConsole }
-    val hokm = SHAHSARA_CARD_GAMES.first { it.id == "hokm" }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!featured) Text("بازی‌ها", style = SegaTypography.Headline)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(retro, hokm, SHAHSARA_CARD_GAMES.first { it.id == "shelem" }).forEach { game ->
-                val console = game.isSegaConsole
-                val deep = when {
-                    !SegaColors.isDark -> SegaColors.BackgroundElevated
-                    console -> Color(0xFF352448)
-                    game.id == "hokm" -> Color(0xFF143D3C)
-                    else -> Color(0xFF492536)
-                }
-                val light = when {
-                    console -> if (SegaColors.isDark) Color(0xFF764D8F) else Color(0xFFDFEDF7)
-                    game.id == "hokm" -> if (SegaColors.isDark) Color(0xFF316F62) else Color(0xFFC5F1DE)
-                    else -> if (SegaColors.isDark) Color(0xFF924961) else Color(0xFFFFDFD2)
-                }
-                val ink = if (SegaColors.isDark) Color.White else SegaColors.TextPrimary
-                Column(Modifier.weight(1f)
-                    .arcadeKey(deep, light, SegaDimens.ShapeLg) {
-                        if (console) controller.retroConsole = RetroConsole.SEGA
-                        controller.spadesLobby = false
-                        controller.shelemLobby = game.id == "shelem"
-                        controller.currentScreen = if (console) AppScreen.SEGA_LOBBY else AppScreen.HOKM_LOBBY
-                    }.background(Brush.verticalGradient(listOf(light.copy(alpha = .8f), Color.Transparent)))
-                    .padding(10.dp)) {
-                    Text(if (console) "GENESIS" else game.subtitleFa, color = ink, fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace, letterSpacing = 1.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    ShahsaraAssetImage(game.iconAsset, modifier = Modifier.fillMaxWidth().height(78.dp),
-                        contentScale = ContentScale.Fit)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(game.titleFa, fontSize = 21.sp, fontWeight = FontWeight.Black, color = ink)
-                            Text(if (console) "دو نفره" else "چهار نفره", color = ink, fontSize = 11.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Icon(Icons.Default.PlayArrow, null, tint = SegaColors.GenesisGold)
-                    }
-                }
-            }
+        val cards = listOf("hokm", "shelem", "spades", "backgammon").map { id ->
+            SHAHSARA_CARD_GAMES.first { it.id == id }
         }
-        val spades = SHAHSARA_CARD_GAMES.first { it.id == "spades" }
-        Row(Modifier.fillMaxWidth()
-            .arcadeKey(SegaColors.SurfaceElevated, SegaColors.GenesisGold, SegaDimens.ShapeLg) {
-                controller.shelemLobby = false
-                controller.spadesLobby = true
-                controller.currentScreen = AppScreen.HOKM_LOBBY
-            }.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ShahsaraAssetImage(spades.iconAsset, modifier = Modifier.size(62.dp), contentScale = ContentScale.Fit)
-            Column(Modifier.weight(1f)) {
-                Text(spades.titleFa, style = SegaTypography.Title)
-                Text("چهار نفره · تیمی با دوستان یا ربات", style = SegaTypography.Caption)
-            }
-            Icon(Icons.Default.PlayArrow, "ورود به اسپیدز", tint = SegaColors.GenesisGold)
+        GameGrid(listOf(retro) + cards, controller)
+        if (!featured) {
+            Text("کنسول‌های دیگر", style = SegaTypography.Title)
+            GameGrid(SHAHSARA_RETRO_GAMES.filterNot { it.isSegaConsole }, controller)
+            Text("بازی‌های دیگر · به‌زودی", style = SegaTypography.Title)
+            GameGrid(SHAHSARA_CARD_GAMES.filterNot { it in cards }, controller)
         }
-        val nard = SHAHSARA_CARD_GAMES.first { it.id == "backgammon" }
-        Row(Modifier.fillMaxWidth()
-            .arcadeKey(SegaColors.SurfaceElevated, SegaColors.GenesisGold, SegaDimens.ShapeLg) { controller.currentScreen=AppScreen.BACKGAMMON }
-            .padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
-            horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            ShahsaraAssetImage(nard.iconAsset,modifier=Modifier.size(62.dp),contentScale=ContentScale.Fit)
-            Column(Modifier.weight(1f)) {
-                Text("تخته‌نرد",style=SegaTypography.Title)
-                Text("میز خاتم · دو نفره",style=SegaTypography.Caption)
-            }
-            Icon(Icons.Default.PlayArrow,"ورود به تخته‌نرد",tint=SegaColors.GenesisGold)
-        }
-        if (featured) return@Column
-        CatalogShelf("کنسول‌های دیگر", SHAHSARA_RETRO_GAMES.filterNot { it.isSegaConsole }, controller)
-        CatalogShelf("بازی‌های کارتی و فکری دیگر", SHAHSARA_CARD_GAMES.filterNot { it.id in setOf("hokm","shelem","spades","backgammon") }, controller)
     }
 }
 
 @Composable
-private fun CatalogShelf(title: String, games: List<ShahsaraGameCatalogItem>, controller: SegaAppController) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = SegaTypography.Title)
-            if (games.none { game -> RetroConsole.entries.any { it.key == game.id } }) Text("به‌زودی", style = SegaTypography.Caption)
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(games, key = { it.id }) { game ->
-                Column(Modifier.width(98.dp)
-                    .arcadeKey(SegaColors.SurfaceElevated, SegaColors.BorderStrong) {
+private fun GameGrid(games: List<ShahsaraGameCatalogItem>, controller: SegaAppController) {
+    games.chunked(3).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            row.forEach { game ->
+                val rim = when (game.id) {
+                    "hokm", "spades" -> SegaColors.EmeraldSuccess
+                    "backgammon" -> SegaColors.GenesisGold
+                    "shelem" -> SegaColors.RubyDanger
+                    else -> SegaColors.SegaBlueLight
+                }
+                Column(Modifier.weight(1f).aspectRatio(1f)
+                    .arcadeKey(SegaColors.SurfacePrimary, rim, SegaDimens.ShapeLg) {
                         val console = RetroConsole.entries.firstOrNull { it.key == game.id }
-                        if (console == null) controller.showToast("«${game.titleFa}» به‌زودی به باشگاه می‌آید")
-                        else if (!SegaCore.available) controller.showToast("این کنسول به نسخهٔ بومی ARM64 نیاز دارد.")
-                        else {
-                            controller.retroConsole = console
-                            controller.currentScreen = AppScreen.SEGA_LOBBY
+                        when {
+                            game.id == "backgammon" -> controller.currentScreen = AppScreen.BACKGAMMON
+                            game.id in listOf("hokm", "shelem", "spades") -> {
+                                controller.spadesLobby = game.id == "spades"
+                                controller.shelemLobby = game.id == "shelem"
+                                controller.currentScreen = AppScreen.HOKM_LOBBY
+                            }
+                            game.isSegaConsole || console != null -> {
+                                if (!game.isSegaConsole && !SegaCore.available)
+                                    controller.showToast("این کنسول به نسخهٔ بومی ARM64 نیاز دارد.")
+                                else {
+                                    controller.retroConsole = console ?: RetroConsole.SEGA
+                                    controller.currentScreen = AppScreen.SEGA_LOBBY
+                                }
+                            }
+                            else -> controller.showToast("«${game.titleFa}» به‌زودی به باشگاه می‌آید")
                         }
-                    }
-                    .padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    ShahsaraAssetImage(game.iconAsset, modifier = Modifier.size(48.dp), contentScale = ContentScale.Fit)
-                    Text(game.titleFa, style = SegaTypography.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }.background(Brush.verticalGradient(listOf(rim.copy(alpha = .23f), Color.Transparent)))
+                    .padding(bottom = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ShahsaraAssetImage(game.iconAsset, modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentScale = ContentScale.Fit)
+                    Text(game.titleFa, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold,
+                        color = SegaColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }

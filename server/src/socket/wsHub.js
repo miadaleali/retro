@@ -382,6 +382,7 @@ class WsHub {
       voiceEnabled: room.voiceEnabled !== false,
       solo: room.solo === true,
       status: room.status, // 'waiting' | 'ready' | 'playing'
+      nardRound: room.nardRound,
       seat1: room.seat1,
       seat2: room.seat2,
       createdAt: room.createdAt,
@@ -463,6 +464,42 @@ class WsHub {
     if (!client) return;
     const { user } = client;
 
+    if (msg.type === 'nard_table') {
+      const room = this.rooms.get(client.currentRoomId);
+      if (!room || room.id !== msg.roomId || room.game.id !== 'backgammon') return;
+      const me = [room.seat1, room.seat2].find(s => s?.id === user.id);
+      if (!me) return;
+      let notice;
+      if (room.status !== 'playing') {
+        if (msg.action === 'ready' && typeof msg.value === 'boolean') me.ready = msg.value;
+        else if (msg.action === 'kick' && room.hostId === user.id && room.seat2?.id === msg.target && room.seat2) {
+          for (const [peer, info] of this.clients) {
+            if (info.currentRoomId === room.id && info.user.id === room.seat2.id) {
+              info.currentRoomId = null;
+              this.send(peer, { type: 'room_closed', message: 'میزبان صندلی شما را آزاد کرد.' });
+            }
+          }
+          room.seat2 = null;
+          room.status = 'waiting';
+        } else return;
+      } else {
+        if (msg.round !== room.nardRound || !room.seat2) return;
+        const other = me === room.seat1 ? room.seat2 : room.seat1;
+        if (msg.action === 'white') notice = `${me.displayName} بازی را واگذار کرد. ${other.displayName} برنده شد.`;
+        else if (msg.action === 'red' && typeof msg.value === 'boolean') {
+          me.endVote = msg.value;
+          if (me.endVote && other.endVote) notice = 'بازی با توافق دو بازیکن پایان یافت.';
+        } else return;
+        if (notice) {
+          room.status = 'ready';
+          delete room.nardState;
+          room.seat1.endVote = room.seat2.endVote = false;
+        }
+      }
+      this.broadcastRoom(room.id, { type: 'room_updated', room: this.serializeRoom(room), notice });
+      this.broadcastLobbyState();
+      return;
+    }
     if (msg.type === 'nard_shared_action') {
       const room = this.rooms.get(client.currentRoomId);
       if (!room || msg.roomId !== room.id || room.status !== 'playing' || !room.nardState) return;
@@ -678,7 +715,12 @@ class WsHub {
           return;
         }
         room.solo = solo;
-        if (nard) room.nardState = NardRules.start();
+        if (nard) {
+          if (!room.seat1.ready || !room.seat2.ready) return;
+          room.nardRound = (room.nardRound || 0) + 1;
+          room.seat1.endVote = room.seat2.endVote = false;
+          room.nardState = NardRules.start();
+        }
         room.status = 'playing';
         this.broadcastRoom(roomId, {
           type: 'game_started',

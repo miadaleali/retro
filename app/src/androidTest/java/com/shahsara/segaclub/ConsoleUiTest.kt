@@ -3,6 +3,9 @@ package com.shahsara.segaclub
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.view.WindowCompat
@@ -89,19 +92,55 @@ class ConsoleUiTest {
     @Test fun clubDockKeepsHomeCenteredAndSwitchesPages() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent { Box(Modifier.fillMaxSize().safeDrawingPadding()) { ConsoleHubScreen(c) } }
-        val labels = listOf("بازی‌ها", "دوستان", "خانه", "تنظیمات", "پروفایل")
+        val labels = listOf("بازی‌ها", "دوستان", "خانه", "تنظیمات", "چت")
         fun tab(label: String) = ui.onNode(hasText(label) and hasClickAction())
         val centers = labels.map { tab(it).fetchSemanticsNode().boundsInRoot.center.x }
         assertTrue(centers.zipWithNext().all { (right, left) -> right > left })
         tab("خانه").assertIsSelected()
         tab("تنظیمات").performClick().assertIsSelected()
         ui.onNodeWithText("تنظیمات باشگاه").assertIsDisplayed()
-        tab("پروفایل").performClick().assertIsSelected()
         ui.onNodeWithText("ویرایش پروفایل").assertIsDisplayed()
+        tab("چت").performClick().assertIsSelected()
         tab("بازی‌ها").performClick().assertIsSelected()
         ui.onNodeWithText("اسپیدز").performScrollTo().assertIsDisplayed()
         tab("خانه").performClick().assertIsSelected()
         ui.onNodeWithText("باشگاه شاه‌سرا").assertIsDisplayed()
+    }
+
+    @Test fun nardUsesSharedWaitingSeatsAndChat() {
+        val c = ui.runOnUiThread {
+            controller().apply {
+                currentScreen = AppScreen.BACKGAMMON
+                currentRoom = currentRoom!!.copy(name = NARD_ROOM_PREFIX + "تست", localSolo = false,
+                    solo = false, status = "waiting")
+            }
+        }
+        ui.setContent { BackgammonScreen(c) }
+        ui.onNodeWithText("در انتظار حریف").assertIsDisplayed()
+        ui.onNodeWithContentDescription("دعوت از دوستان").assertIsDisplayed()
+        ui.onNodeWithContentDescription("گفتگوی میز").performClick()
+        ui.onNodeWithText("گفتگوی سر میز تخته‌نرد").assertIsDisplayed()
+    }
+
+    @Test fun doubleTapAndDragUseLegalBackgammonMoves() {
+        val game = NardGame.start().copy(phase = NardPhase.MOVE, left = listOf(1, 2))
+        val moves = game.legal()
+        val played = mutableListOf<NardMove>()
+        ui.setContent {
+            NardSurface(game, null, moves, Modifier.size(300.dp, 167.dp).testTag("board"),
+                select = {}, commit = { played.add(it) }, pick = {})
+        }
+        val board = ui.onNodeWithTag("board")
+        board.performTouchInput {
+            doubleClick(Offset(width * nardFileX(23) / 1080f, height * .09f))
+        }
+        board.performTouchInput {
+            swipe(Offset(width * nardFileX(23) / 1080f, height * .09f),
+                Offset(width * nardFileX(22) / 1080f, height * .09f), 250)
+        }
+        ui.runOnIdle {
+            assertTrue(played == listOf(NardMove(23, 21, 2), NardMove(23, 22, 1)))
+        }
     }
 
     @Test fun gameControls() {

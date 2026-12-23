@@ -52,7 +52,9 @@ data class RoomSeat(
     val displayName: String,
     val photoUrl: String = "",
     val avatarColor: String,
-    val controller: Int // 1 or 2
+    val controller: Int, // 1 or 2
+    val ready: Boolean = true,
+    val endVote: Boolean = false
 )
 
 data class GameRoom(
@@ -68,7 +70,8 @@ data class GameRoom(
     val seat2: RoomSeat?,
     val solo: Boolean = false,
     val supportsSolo: Boolean = false,
-    val localSolo: Boolean = false
+    val localSolo: Boolean = false,
+    val nardRound: Int = 0
 )
 
 internal fun localSoloRoom(user: UserProfile, game: SegaGame) = GameRoom(

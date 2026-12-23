@@ -91,14 +91,16 @@ object HokmCasinoColors {
 // 1. HOKM LOBBY SCREEN (Active 4-Seat Hokm Tables + Rejoin Own Seat Card)
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
-fun HokmLobbyScreen(controller: SegaAppController) {
+fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
+                    extraActions: (@Composable () -> Unit)? = null) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var passwordPromptRoom by remember { mutableStateOf<HokmRoomInfo?>(null) }
     var passwordSeat by remember { mutableIntStateOf(-1) }
     var roomPasswordInput by remember { mutableStateOf("") }
 
-    val gameName = if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
-    val rooms = controller.hokmRooms.filter { it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
+    val gameName = if (nard) "تخته‌نرد" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
+    val rooms = if (nard) controller.activeRooms.filter { it.isNard }.map { it.tableInfo() }
+        else controller.hokmRooms.filter { it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
     val myUserId = controller.currentUser?.id ?: ""
     val myOpenRoom = remember(rooms.toList(), myUserId) {
         if (myUserId.isBlank()) null
@@ -116,6 +118,7 @@ fun HokmLobbyScreen(controller: SegaAppController) {
             LobbyMarquee(true, rooms.size, controller.onlineUsers.size, cardTitle = gameName,
                 back = { controller.currentScreen = AppScreen.CONSOLE_HUB }, create = { showCreateDialog = true })
 
+            extraActions?.invoke()
             // ─── REJOIN OWN ACTIVE TABLE CARD (If User Was Seated in an Open Table) ──
             if (myOpenRoom != null) {
                 val mySeatInRoom = myOpenRoom.seats.first { it.userId == myUserId }.seatIndex
@@ -224,7 +227,7 @@ fun HokmLobbyScreen(controller: SegaAppController) {
                                     .padding(8.dp)
                             ) {
                                 ShahsaraAssetImage(
-                                    assetPath = if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
+                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
                                     contentDescription = "$gameName",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit
@@ -280,7 +283,7 @@ fun HokmLobbyScreen(controller: SegaAppController) {
     if (showCreateDialog) {
         CreateHokmRoomDialog(
             controller = controller,
-            onDismiss = { showCreateDialog = false }
+            nard = nard, onDismiss = { showCreateDialog = false }
         )
     }
 
@@ -324,7 +327,7 @@ fun HokmLobbyScreen(controller: SegaAppController) {
 }
 
 @Composable
-private fun HokmRoomRowCard(
+internal fun HokmRoomRowCard(
     room: HokmRoomInfo,
     isMyActiveRoom: Boolean,
     onJoinClick: (Int) -> Unit
@@ -362,9 +365,9 @@ private fun HokmRoomRowCard(
             SegaButton(
                 text = when {
                     isMyActiveRoom -> "بازگشت به صندلی من"
-                    room.isFull -> "تکمیل (۴/۴)"
+                    room.isFull -> if (room.nard) "تکمیل (۲/۲)" else "تکمیل (۴/۴)"
                     room.status == "playing" -> "نشستن جای ربات"
-                    else -> "ورود (${room.occupiedCount}/۴)"
+                    else -> if (room.nard) "ورود (۱/۲)" else "ورود (${room.occupiedCount}/۴)"
                 },
                 onClick = { onJoinClick(-1) },
                 enabled = isMyActiveRoom || !room.isFull,
@@ -375,7 +378,7 @@ private fun HokmRoomRowCard(
         }
 
         if (room.status == "playing") {
-            Text("در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
+            Text(if (room.nard) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
                 style = SegaTypography.BodyBold, color = SegaColors.TextPrimary)
         }
         Spacer(Modifier.height(8.dp))
@@ -437,11 +440,12 @@ private fun HokmRoomRowCard(
 @Composable
 fun CreateHokmRoomDialog(
     controller: SegaAppController,
+    nard: Boolean = false,
     onDismiss: () -> Unit
 ) {
-    val shelem = controller.shelemLobby
-    val spades = controller.spadesLobby
-    val gameName = if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
+    val shelem = !nard && controller.shelemLobby
+    val spades = !nard && controller.spadesLobby
+    val gameName = if (nard) "تخته‌نرد" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
     var jokers by remember { mutableStateOf(true) }
     var aerial by remember { mutableStateOf(false) }
     var threePass by remember { mutableStateOf(false) }
@@ -469,93 +473,95 @@ fun CreateHokmRoomDialog(
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (shelem) {
-            ShelemSwitch("بازی با جوکر", jokers) { jokers = it; selectedHandCount = 400 }
-            ShelemSwitch("شلم هوایی", aerial) { aerial = it }
-            ShelemSwitch("قانون سه پاس", threePass) { threePass = it }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (spades || shelem) "امتیاز پایان بازی" else "تعداد دست بازی (سقف برد)",
-                style = SegaTypography.BodyBold,
-                color = SegaColors.SegaBlueGlow,
-                fontSize = 12.sp
-            )
-            SegaStatusPill(
-                text = if (spades || shelem) "$selectedHandCount امتیاز" else "$selectedHandCount دستی",
-                color = SegaColors.SegaBlueGlow
-            )
-        }
+        if (!nard) {
+            if (shelem) {
+                ShelemSwitch("بازی با جوکر", jokers) { jokers = it; selectedHandCount = 400 }
+                ShelemSwitch("شلم هوایی", aerial) { aerial = it }
+                ShelemSwitch("قانون سه پاس", threePass) { threePass = it }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (spades || shelem) "امتیاز پایان بازی" else "تعداد دست بازی (سقف برد)",
+                    style = SegaTypography.BodyBold,
+                    color = SegaColors.SegaBlueGlow,
+                    fontSize = 12.sp
+                )
+                SegaStatusPill(
+                    text = if (spades || shelem) "$selectedHandCount امتیاز" else "$selectedHandCount دستی",
+                    color = SegaColors.SegaBlueGlow
+                )
+            }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            (if (spades) listOf(250, 500, 750) else if (!shelem) HokmConstants.VALID_HAND_COUNTS else if (jokers) listOf(400,800,1200,1600) else listOf(400,665,1165)).forEach { count ->
-                val isSelected = selectedHandCount == count
-                Box(Modifier.weight(1f).height(54.dp)
-                    .arcadeTab(isSelected) { selectedHandCount = count }, contentAlignment = Alignment.Center) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                (if (spades) listOf(250, 500, 750) else if (!shelem) HokmConstants.VALID_HAND_COUNTS else if (jokers) listOf(400,800,1200,1600) else listOf(400,665,1165)).forEach { count ->
+                    val isSelected = selectedHandCount == count
+                    Box(Modifier.weight(1f).height(54.dp)
+                        .arcadeTab(isSelected) { selectedHandCount = count }, contentAlignment = Alignment.Center) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "$count",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Black,
+                                color = if (isSelected) Color.White else SegaColors.TextPrimary
+                            )
+                            Text(
+                                text = if (spades || shelem) "امتیاز" else "دستی",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) Color.White else SegaColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "حداقل سطح ورود به میز:",
+                    style = SegaTypography.BodyBold,
+                    color = SegaColors.SegaBlueGlow,
+                    fontSize = 12.sp
+                )
+                SegaStatusPill(
+                    text = if (selectedMinLevel == 0) "آزاد برای همه" else "سطح $selectedMinLevel+",
+                    color = SegaColors.SegaBlueGlow
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                HokmConstants.MIN_LEVEL_OPTIONS.forEach { lvl ->
+                    val isSelected = selectedMinLevel == lvl
+                    Box(Modifier.weight(1f).height(36.dp)
+                        .arcadeTab(isSelected) { selectedMinLevel = lvl }, contentAlignment = Alignment.Center) {
                         Text(
-                            text = "$count",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Black,
-                            color = if (isSelected) Color.White else SegaColors.TextPrimary
-                        )
-                        Text(
-                            text = if (spades || shelem) "امتیاز" else "دستی",
-                            fontSize = 10.sp,
+                            text = if (lvl == 0) "آزاد" else "+$lvl",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.White else SegaColors.TextSecondary
+                            color = if (isSelected) Color.White else SegaColors.TextPrimary
                         )
                     }
                 }
             }
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "حداقل سطح ورود به میز:",
-                style = SegaTypography.BodyBold,
-                color = SegaColors.SegaBlueGlow,
-                fontSize = 12.sp
-            )
-            SegaStatusPill(
-                text = if (selectedMinLevel == 0) "آزاد برای همه" else "سطح $selectedMinLevel+",
-                color = SegaColors.SegaBlueGlow
-            )
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HokmConstants.MIN_LEVEL_OPTIONS.forEach { lvl ->
-                val isSelected = selectedMinLevel == lvl
-                Box(Modifier.weight(1f).height(36.dp)
-                    .arcadeTab(isSelected) { selectedMinLevel = lvl }, contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (lvl == 0) "آزاد" else "+$lvl",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isSelected) Color.White else SegaColors.TextPrimary
-                    )
-                }
-            }
-        }
-
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SegaSwitchRow(
                 title = "میز خصوصی VIP (با رمز عبور)",
@@ -603,11 +609,14 @@ fun CreateHokmRoomDialog(
             )
             SegaButton(
                 text = "ساخت میز و ورود به اتاق",
+                enabled = !nard || (controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
                 icon = Icons.Default.AddCircleOutline,
                 containerColor = SegaColors.SegaBlue,
                 contentColor = Color.White,
                 onClick = {
-                    controller.createHokmRoom(
+                    if (nard) controller.createNardRoom(roomName.trim(), if (isPrivate) password.trim() else "",
+                        chatEnabled, voiceEnabled)
+                    else controller.createHokmRoom(
                         roomName = roomName,
                         targetScore = selectedHandCount,
                         minLevel = selectedMinLevel,
@@ -632,9 +641,10 @@ fun CreateHokmRoomDialog(
 //    - Disconnected/away players turn Yellow.
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
-fun HokmWaitingRoomScreen(controller: SegaAppController) {
-    val room = controller.currentHokmRoom ?: return
-    val mySeat = controller.myHokmSeat
+fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = null,
+                          onMic: (() -> Unit)? = null, onExit: (() -> Unit)? = null) {
+    val room = nardRoom?.tableInfo() ?: controller.currentHokmRoom ?: return
+    val mySeat = if (room.nard) controller.myController - 1 else controller.myHokmSeat
     val isHost = room.hostId == controller.currentUser?.id || controller.isLocalHokmRoom
     val ctx = LocalContext.current
 
@@ -661,23 +671,28 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
                     controller.fetchFriends()
                     showInviteFriendsModal = true
                 })
-                TableAction(Icons.Rounded.Forum, "گفتگوی میز", { showLobbyChatModal = true })
-                TableAction(if (controller.isVoiceActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                    "صحبت صوتی", { controller.toggleVoiceChat(!controller.isVoiceActive) }, controller.isVoiceActive)
-                TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", controller::leaveHokmRoom)
+                if (room.chatEnabled) TableAction(Icons.Rounded.Forum, "گفتگوی میز", { showLobbyChatModal = true })
+                if (room.voiceEnabled) TableAction(if (controller.isVoiceActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                    "صحبت صوتی", { onMic?.invoke() ?: controller.toggleVoiceChat(!controller.isVoiceActive) }, controller.isVoiceActive)
+                TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", onExit ?: controller::leaveHokmRoom)
             }
 
             HokmTable(Modifier.fillMaxWidth().weight(1f)) {
-                val positions = listOf(Alignment.BottomCenter, Alignment.CenterEnd, Alignment.TopCenter, Alignment.CenterStart)
+                val positions = if (room.nard) listOf(Alignment.BottomCenter, Alignment.TopCenter) else listOf(Alignment.BottomCenter, Alignment.CenterEnd, Alignment.TopCenter, Alignment.CenterStart)
                 positions.forEachIndexed { offset, position ->
-                    val index = (mySeat + offset) % 4
+                    val index = (mySeat + offset) % room.seats.size
                     val slot = room.seats.getOrElse(index) { HokmPlayerSlot(index) }
                     HokmWaitingSeatCard(
                         slot = slot,
                         teamColor = if (offset % 2 == 0) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed,
                         isMe = index == mySeat,
                         bubbleText = controller.hokmSeatBubbles[index],
-                        onClickEmpty = { controller.switchHokmSeat(index) },
+                        onClickEmpty = {
+                            if (room.nard) {
+                                controller.fetchFriends()
+                                showInviteFriendsModal = true
+                            } else controller.switchHokmSeat(index)
+                        },
                         onClickOccupied = { clickedSeatedPlayer = slot },
                         modifier = Modifier.align(position)
                     )
@@ -692,19 +707,20 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
                 SegaOutlinedButton(
                     text = if (myReady) "لغو آمادگی" else "آماده‌ام",
                     icon = Icons.Default.CheckCircleOutline,
-                    onClick = controller::toggleHokmReady,
+                    onClick = { if (room.nard) controller.nardTable("ready", !myReady) else controller.toggleHokmReady() },
                     modifier = Modifier.weight(1f),
                     height = 48.dp
                 )
                 SegaButton(
                     text = when {
+                        room.nard && !room.isFull -> "در انتظار حریف"
                         !room.readyToStart || !isHost -> "آماده: $readyCount از ${room.occupiedCount}"
                         room.isFull -> "شروع بازی"
                         else -> "شروع با ربات"
                     },
                     icon = if (isHost && room.readyToStart) Icons.Default.PlayArrow else Icons.Default.HourglassEmpty,
                     enabled = isHost && room.readyToStart,
-                    onClick = controller::startHokmMultiplayerGame,
+                    onClick = { if (room.nard) controller.startMultiplayerGame() else controller.startHokmMultiplayerGame() },
                     modifier = Modifier.weight(1f),
                     height = 48.dp
                 )
@@ -726,7 +742,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
                 containerColor = SegaColors.SegaBlue,
                 onClick = {
                     showShareMenuModal = false
-                    controller.shareHokmRoomToPublicChat()
+                    if (room.nard) controller.shareRoomToPublicChat() else controller.shareHokmRoomToPublicChat()
                 },
                 modifier = Modifier.fillMaxWidth(),
                 height = 46.dp
@@ -813,7 +829,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
                                 text = "دعوت به میز",
                                 icon = Icons.AutoMirrored.Filled.Send,
                                 onClick = {
-                                    controller.inviteFriendToHokmRoom(friend.id)
+                                    if (room.nard) controller.inviteFriendToRoom(friend.id) else controller.inviteFriendToHokmRoom(friend.id)
                                     showInviteFriendsModal = false
                                 },
                                 containerColor = SegaColors.SegaBlue,
@@ -831,7 +847,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
     if (showLobbyChatModal) {
         HokmTableChatModal(
             controller = controller,
-            onDismiss = { showLobbyChatModal = false }
+            nard = room.nard, onDismiss = { showLobbyChatModal = false }
         )
     }
 
@@ -841,7 +857,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
         val isSeatedMe = seated.userId == controller.currentUser?.id
         SegaModalDialog(
             title = seated.displayName ?: "بازیکن",
-            subtitle = if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
+            subtitle = if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
             icon = Icons.Default.Person,
             onDismiss = { clickedSeatedPlayer = null }
         ) {
@@ -899,7 +915,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController) {
                                     val uid = seated.userId
                                     clickedSeatedPlayer = null
                                     if (!uid.isNullOrBlank()) {
-                                        controller.kickHokmPlayer(uid)
+                                        if (room.nard) controller.nardTable("kick", target = uid) else controller.kickHokmPlayer(uid)
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -1855,9 +1871,14 @@ fun HokmVectorPlayingCard(
 internal fun HokmTableChatModal(
     controller: SegaAppController,
     quickOnly: Boolean = false,
+    nard: Boolean = false,
     onDismiss: () -> Unit
 ) {
     var chatInput by remember { mutableStateOf("") }
+    val history = if (nard) controller.roomChat else controller.hokmTableChat
+    fun send(text: String) {
+        if (nard) controller.sendRoomChat(text) else controller.sendHokmTableChat(text)
+    }
     val phase = controller.currentHokmGame?.phase
     val shelemPhase = controller.shelemState?.optString("phase")
     val messages = remember(phase, shelemPhase) {
@@ -1871,12 +1892,12 @@ internal fun HokmTableChatModal(
     }
 
     SegaModalDialog(
-        title = if (quickOnly) "پیام‌های سریع" else "گفتگوی سر میز ${controller.currentHokmRoom?.gameName ?: "حکم"}",
+        title = if (quickOnly) "پیام‌های سریع" else if (nard) "گفتگوی سر میز تخته‌نرد" else "گفتگوی سر میز ${controller.currentHokmRoom?.gameName ?: "حکم"}",
         subtitle = null,
         icon = talkIcon,
         onDismiss = onDismiss
     ) {
-        if (!quickOnly && controller.hokmTableChat.isNotEmpty()) {
+        if (!quickOnly && history.isNotEmpty()) {
             LazyColumn(
                 reverseLayout = true,
                 modifier = Modifier
@@ -1888,7 +1909,7 @@ internal fun HokmTableChatModal(
                     .padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(controller.hokmTableChat.asReversed()) { msg ->
+                items(history.asReversed()) { msg ->
                     PlayerMessage(msg, controller.currentUser?.id)
 
                 }
@@ -1917,7 +1938,7 @@ internal fun HokmTableChatModal(
                         .fillMaxWidth()
                         .clip(SegaDimens.ShapeSm)
                         .clickable {
-                            controller.sendHokmTableChat(phrase)
+                            send(phrase)
                             onDismiss()
                         },
                     color = SegaColors.SurfacePrimary,
@@ -1945,7 +1966,7 @@ internal fun HokmTableChatModal(
                         .size(38.dp)
                         .clip(CircleShape)
                         .clickable {
-                            controller.sendHokmTableChat(emoji)
+                            send(emoji)
                             onDismiss()
                         },
                     color = SegaColors.SurfacePrimary,
@@ -1975,7 +1996,7 @@ internal fun HokmTableChatModal(
                 contentDescription = "ارسال پیام",
                 onClick = {
                     if (chatInput.isNotBlank()) {
-                        controller.sendHokmTableChat(chatInput)
+                        send(chatInput)
                         chatInput = ""
                         onDismiss()
                     }

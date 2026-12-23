@@ -85,14 +85,25 @@ class SegaAppController(context: Context) {
     // Shahsara 4-Player Hokm State
     var nardServerRules by mutableStateOf(false)
         private set
+    var nardSound by mutableStateOf(true)
     var nardMode by mutableStateOf("bot")
     var nardFreshRoom: String? = null
     var onNardPacket: ((JSONObject) -> Unit)? = null
 
-    fun createNardRoom(name: String,password: String) {
+    fun createNardRoom(name: String, password: String, chat: Boolean, voice: Boolean) {
+        savedHokmIsPrivate = password.isNotBlank()
+        savedHokmPassword = password
+        savedHokmChatEnabled = chat
+        savedHokmVoiceEnabled = voice
         sendWsJson(JSONObject().put("type","create_room").put("gameId","backgammon")
             .put("roomName",NARD_ROOM_PREFIX + name).put("password",password)
-            .put("voiceEnabled",true).put("chatEnabled",true))
+            .put("voiceEnabled",voice).put("chatEnabled",chat))
+    }
+
+    fun nardTable(action: String, value: Boolean = true, target: String? = null) {
+        val room = currentRoom?.takeIf { it.isNard } ?: return
+        sendWsJson(JSONObject().put("type", "nard_table").put("roomId", room.id)
+            .put("round", room.nardRound).put("action", action).put("value", value).put("target", target))
     }
 
     fun sendNardPacket(packet: JSONObject) {
@@ -842,6 +853,7 @@ class SegaAppController(context: Context) {
                 myController = obj.optInt("myController", 1)
                 roomChat.clear()
                 val joined=currentRoom ?: return
+                if (joined.isNard) hokmSeatBubbles.clear()
                 if (!joined.isNard) rememberCartridge(joined.game)
                 if (!joined.isNard) retroConsole=joined.game.console
                 currentScreen = if (joined.isNard) nardRoomScreen(joined) else AppScreen.ROOM_LOBBY
@@ -895,6 +907,10 @@ class SegaAppController(context: Context) {
             }
             "room_chat_message" -> {
                 val mObj = obj.optJSONObject("message") ?: return
+                if (currentRoom?.isNard == true) {
+                    val index = if (mObj.optString("senderId") == currentRoom?.seat1?.id) 0 else 1
+                    showHokmSeatBubble(index, mObj.optString("text"))
+                }
                 roomChat.add(
                     ChatMessage(
                         id = mObj.optString("id"),
@@ -1194,7 +1210,7 @@ class SegaAppController(context: Context) {
     }
 
     fun joinHokmRoom(roomId: String, password: String = "", preferredSeat: Int = -1) {
-        if (roomId.startsWith("HK")) {
+        if (roomId.startsWith("HK") && activeRooms.none { it.id == roomId && it.isNard }) {
             sendWsJson(JSONObject().apply {
                 put("type", "join_hokm_room")
                 put("roomId", roomId)
@@ -2094,7 +2110,9 @@ class SegaAppController(context: Context) {
             displayName = o.optString("displayName"),
             photoUrl = o.optString("photoUrl"),
             avatarColor = o.optString("avatarColor", "#FF5722"),
-            controller = o.optInt("controller", 1)
+            controller = o.optInt("controller", 1),
+            ready = o.optBoolean("ready", true),
+            endVote = o.optBoolean("endVote")
         )
     }
 
@@ -2110,6 +2128,7 @@ class SegaAppController(context: Context) {
         seat1 = parseSeat(o.optJSONObject("seat1")),
         seat2 = parseSeat(o.optJSONObject("seat2")),
         solo = o.optBoolean("solo"),
+        nardRound = o.optInt("nardRound"),
         supportsSolo = o.has("solo")
     )
 
