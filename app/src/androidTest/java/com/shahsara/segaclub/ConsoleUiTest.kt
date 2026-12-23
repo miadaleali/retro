@@ -86,6 +86,24 @@ class ConsoleUiTest {
         ui.runOnIdle { SegaColors.isDark = true }
     }
 
+    @Test fun clubDockKeepsHomeCenteredAndSwitchesPages() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent { Box(Modifier.fillMaxSize().safeDrawingPadding()) { ConsoleHubScreen(c) } }
+        val labels = listOf("بازی‌ها", "دوستان", "خانه", "تنظیمات", "پروفایل")
+        fun tab(label: String) = ui.onNode(hasText(label) and hasClickAction())
+        val centers = labels.map { tab(it).fetchSemanticsNode().boundsInRoot.center.x }
+        assertTrue(centers.zipWithNext().all { (right, left) -> right > left })
+        tab("خانه").assertIsSelected()
+        tab("تنظیمات").performClick().assertIsSelected()
+        ui.onNodeWithText("تنظیمات باشگاه").assertIsDisplayed()
+        tab("پروفایل").performClick().assertIsSelected()
+        ui.onNodeWithText("ویرایش پروفایل").assertIsDisplayed()
+        tab("بازی‌ها").performClick().assertIsSelected()
+        ui.onNodeWithText("اسپیدز").performScrollTo().assertIsDisplayed()
+        tab("خانه").performClick().assertIsSelected()
+        ui.onNodeWithText("باشگاه شاه‌سرا").assertIsDisplayed()
+    }
+
     @Test fun gameControls() {
         val c = ui.runOnUiThread {
             WindowCompat.getInsetsController(ui.activity.window, ui.activity.window.decorView)

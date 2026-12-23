@@ -17,6 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -62,15 +66,23 @@ internal val crownIcon = pixelIcon("Crown",
 
 @Composable
 internal fun PalaceBanner(title: String, subtitle: String, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().heightIn(min = 132.dp).clip(SegaDimens.ShapeLg)
-        .background(Color(0xFF28233E)).border(1.dp, SegaColors.BorderStrong, SegaDimens.ShapeLg)) {
-        ShahsaraAssetImage(
-            assetPath = if (SegaColors.isDark) "arcade/night.png" else "arcade/day.png",
-            modifier = Modifier.matchParentSize(), contentScale = ContentScale.FillBounds
-        )
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-            listOf(Color.Transparent, Color(0x33211A32), Color(0xEB211A32)))))
-        Column(Modifier.align(Alignment.CenterStart).padding(18.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Box(modifier.fillMaxWidth().heightIn(min = 148.dp)) {
+        Box(Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val fade = Brush.verticalGradient(0f to Color.Black, .58f to Color.Black, 1f to Color.Transparent)
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(fade, blendMode = BlendMode.DstIn)
+                }
+            }) {
+            ShahsaraAssetImage(
+                assetPath = if (SegaColors.isDark) "arcade/night.png" else "arcade/day.png",
+                modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop
+            )
+            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+                listOf(Color.Transparent, Color(0x55211A32), Color(0xF0211933)))))
+        }
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 18.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Icon(crownIcon, null, tint = Color(0xFFFFCF80), modifier = Modifier.size(26.dp))
             Text(title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 25.sp)
             Text(subtitle, color = Color(0xFFFFDFB4), fontSize = 12.sp)
@@ -97,11 +109,11 @@ internal fun ClubNavigation(chat: Boolean, selectChat: (Boolean) -> Unit, librar
 }
 
 @Composable
-internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = Modifier) {
+internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = Modifier, featured: Boolean = false) {
     val retro = SHAHSARA_RETRO_GAMES.first { it.isSegaConsole }
     val hokm = SHAHSARA_CARD_GAMES.first { it.id == "hokm" }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PalaceBanner("باشگاه شاه‌سرا", "آرکید و بازی‌های کارتی")
+        if (!featured) Text("بازی‌ها", style = SegaTypography.Headline)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             listOf(retro, hokm, SHAHSARA_CARD_GAMES.first { it.id == "shelem" }).forEach { game ->
                 val console = game.isSegaConsole
@@ -168,6 +180,7 @@ internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = M
             }
             Icon(Icons.Default.PlayArrow,"ورود به تخته‌نرد",tint=SegaColors.GenesisGold)
         }
+        if (featured) return@Column
         CatalogShelf("کنسول‌های دیگر", SHAHSARA_RETRO_GAMES.filterNot { it.isSegaConsole }, controller)
         CatalogShelf("بازی‌های کارتی و فکری دیگر", SHAHSARA_CARD_GAMES.filterNot { it.id in setOf("hokm","shelem","spades","backgammon") }, controller)
     }

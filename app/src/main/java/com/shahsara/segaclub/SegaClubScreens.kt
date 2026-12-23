@@ -920,160 +920,100 @@ private fun ProfileWizardContent(
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun ConsoleHubScreen(controller: SegaAppController) {
-    var chatSelected by rememberSaveable { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = chatSelected) { chatSelected = false }
-    var publicChatInput by rememberSaveable { mutableStateOf("") }
-    var otpInput by remember { mutableStateOf("") }
-    var showVerifyBanner by remember { mutableStateOf(false) }
-
+    var tab by rememberSaveable { mutableStateOf(ClubTab.Home) }
+    var chat by rememberSaveable { mutableStateOf(false) }
+    var draft by rememberSaveable { mutableStateOf("") }
     val user = controller.currentUser
+    fun navigate(next: ClubTab) {
+        chat = false
+        if (next == ClubTab.Friends || tab == ClubTab.Friends) controller.activePrivateChatFriend = null
+        if (next == ClubTab.Friends) controller.fetchFriends()
+        tab = next
+    }
+    androidx.activity.compose.BackHandler(enabled = chat || tab != ClubTab.Home) {
+        if (tab == ClubTab.Friends && controller.activePrivateChatFriend != null) {
+            controller.activePrivateChatFriend = null
+        } else navigate(ClubTab.Home)
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(SegaColors.CanvasGradient)
-                .padding(horizontal = SegaDimens.md, vertical = SegaDimens.sm),
-            verticalArrangement = Arrangement.spacedBy(SegaDimens.sm)
-        ) {
-            // ─── 1. TOP USER PROFILE HEADER BAR (CLICK TO EDIT PROFILE) ──────
-            SegaSurfaceCard(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = SegaColors.SurfaceElevated,
-                borderColor = SegaColors.BorderStrong,
-                shape = SegaDimens.ShapeMd,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { controller.showEditProfileModal = true }
-                    ) {
-                        SegaAvatar(
-                            displayName = user?.displayName?.ifBlank { user.username } ?: "S",
-                            avatarColorHex = user?.avatarColor ?: "#2563EB",
-                            photoUrl = user?.photoUrl ?: "",
-                            size = 42.dp,
-                            ringColor = SegaColors.SegaBlueLight
-                        )
-                        Text(
-                            text = user?.displayName?.ifBlank { user.username } ?: "بازیکن",
-                            style = SegaTypography.Title,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // Dark / Light Theme Toggle Icon Button (Persisted across login/logout)
-                        SegaIconButton(
-                            icon = if (SegaColors.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            onClick = { controller.toggleTheme() },
-                            contentDescription = if (SegaColors.isDark) "حالت روشن" else "حالت تیره",
-                            containerColor = SegaColors.SurfacePrimary,
-                            contentColor = SegaColors.SegaBlueGlow,
-                            borderColor = SegaColors.BorderStrong,
-                            size = 38.dp
-                        )
-
-                        // Friends List Icon Button (with badge dot if pending requests exist)
-                        Box {
-                            SegaIconButton(
-                                icon = Icons.Default.People,
-                                onClick = {
-                                    controller.fetchFriends()
-                                    controller.activePrivateChatFriend = null
-                                    controller.showFriendsModal = true
-                                },
-                                contentDescription = "لیست دوستان",
-                                containerColor = SegaColors.SurfacePrimary,
-                                contentColor = SegaColors.SegaBlueGlow,
-                                borderColor = SegaColors.BorderStrong,
-                                size = 38.dp
-                            )
-                            if (controller.friendRequests.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(SegaColors.RubyDanger)
-                                )
+        Column(Modifier.fillMaxSize().background(SegaColors.CanvasGradient)) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                val page = Modifier.fillMaxSize().padding(horizontal = SegaDimens.md, vertical = SegaDimens.sm)
+                when (tab) {
+                    ClubTab.Home -> if (chat) {
+                        Column(page, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SegaOutlinedButton("بازگشت به خانه", { chat = false }, icon = Icons.AutoMirrored.Filled.ArrowForward)
+                            ClubChatPanel(controller, Modifier.weight(1f), draft, { draft = it }) {
+                                controller.joinHokmRoom(it)
                             }
                         }
-
-                        if (user?.emailVerified == false) {
-                            SegaIconButton(icon = Icons.Default.MarkEmailUnread,
-                                onClick = { showVerifyBanner = !showVerifyBanner },
-                                contentDescription = "تأیید ایمیل", size = 38.dp)
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            PalaceBanner("باشگاه شاه‌سرا", "آرکید و بازی‌های کارتی")
+                            Row(Modifier.fillMaxWidth().padding(horizontal = SegaDimens.md),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                SegaAvatar(user?.displayName.orEmpty(), user?.avatarColor ?: "#2563EB",
+                                    modifier = Modifier.clickable { navigate(ClubTab.Profile) },
+                                    photoUrl = user?.photoUrl.orEmpty(), size = 38.dp)
+                                Text(user?.displayName?.ifBlank { user.username } ?: "بازیکن",
+                                    Modifier.weight(1f), style = SegaTypography.Title,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                SegaOutlinedButton("گفت‌وگو", { chat = true }, icon = talkIcon)
+                            }
+                            ArcadeLibrary(controller, Modifier.weight(1f).fillMaxWidth().padding(SegaDimens.md),
+                                featured = true)
                         }
-
-                        // Logout Icon Button
-                        SegaIconButton(
-                            icon = Icons.AutoMirrored.Filled.Logout,
-                            onClick = { controller.logout() },
-                            contentDescription = "خروج از حساب",
-                            containerColor = SegaColors.RubySoft,
-                            contentColor = SegaColors.RubyDanger,
-                            borderColor = SegaColors.RubyDanger.copy(alpha = 0.35f),
-                            size = 38.dp
-                        )
+                    }
+                    ClubTab.Games -> ArcadeLibrary(controller, page)
+                    ClubTab.Friends -> FriendsAndPrivateChatModalDialog(controller, inline = true,
+                        onDismiss = { navigate(ClubTab.Home) })
+                    ClubTab.Settings -> ClubSettings(controller, page)
+                    ClubTab.Profile -> Column(page.verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text("پروفایل من", style = SegaTypography.Headline)
+                        if (user != null) {
+                            SegaAvatar(user.displayName, user.avatarColor, photoUrl = user.photoUrl, size = 94.dp)
+                            Text(user.displayName.ifBlank { user.username }, style = SegaTypography.Title)
+                            Text("@${user.username}", style = SegaTypography.Caption)
+                            Text(user.bio, style = SegaTypography.Body)
+                            Text("${user.gamesPlayed} بازی   ·   ${user.wins} برد", style = SegaTypography.BodyBold)
+                            SegaButton("ویرایش پروفایل", { controller.showEditProfileModal = true },
+                                icon = Icons.Default.ManageAccounts)
+                        }
                     }
                 }
             }
-
-            // Optional Email Verification Banner
-            AnimatedVisibility(visible = user?.emailVerified == false && showVerifyBanner) {
-                SegaSurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    containerColor = SegaColors.SurfaceElevated,
-                    borderColor = SegaColors.GenesisGold.copy(alpha = 0.45f),
-                    contentPadding = PaddingValues(SegaDimens.sm)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SegaTextField(
-                            value = otpInput,
-                            onValueChange = { otpInput = it },
-                            placeholder = "کد ۶ رقمی ایمیل",
-                            leadingIcon = Icons.Default.Key,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SegaButton(
-                            text = "تایید",
-                            onClick = { controller.verifyOtpCode(otpInput) },
-                            containerColor = SegaColors.SegaBlue,
-                            height = 42.dp
-                        )
-                        SegaIconButton(
-                            icon = Icons.Default.Close,
-                            onClick = { showVerifyBanner = false },
-                            size = 32.dp
-                        )
-                    }
-                }
-            }
-
-            ClubNavigation(chat = chatSelected, selectChat = { chatSelected = it })
-            if (!chatSelected) {
-                ArcadeLibrary(controller, Modifier.fillMaxWidth().weight(1f))
-            } else {
-                ClubChatPanel(controller, Modifier.weight(1f), publicChatInput, { publicChatInput = it }) { controller.joinHokmRoom(it) }
+            Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                ClubDock(tab, controller.friendRequests.isNotEmpty(), ::navigate)
             }
         }
+    }
+}
+
+@Composable
+private fun ClubSettings(controller: SegaAppController, modifier: Modifier) {
+    var otp by rememberSaveable { mutableStateOf("") }
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("تنظیمات باشگاه", style = SegaTypography.Headline)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (SegaColors.isDark) Icons.Default.DarkMode else Icons.Default.LightMode, null,
+                tint = SegaColors.SegaBlueGlow)
+            Text("حالت تیره", Modifier.weight(1f).padding(horizontal = 12.dp), style = SegaTypography.BodyBold)
+            Switch(checked = SegaColors.isDark, onCheckedChange = { controller.toggleTheme() })
+        }
+        if (controller.currentUser?.emailVerified == false) {
+            Text("تأیید ایمیل", style = SegaTypography.Title)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SegaTextField(value = otp, onValueChange = { otp = it }, placeholder = "کد ۶ رقمی ایمیل",
+                    leadingIcon = Icons.Default.Key, modifier = Modifier.weight(1f))
+                SegaButton("تأیید", { controller.verifyOtpCode(otp) })
+            }
+        }
+        SegaOutlinedButton("خروج از حساب", { controller.logout() }, icon = Icons.AutoMirrored.Filled.Logout,
+            accentColor = SegaColors.RubyDanger)
     }
 }
 
@@ -2368,30 +2308,19 @@ fun UserProfileDialog(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 7. FRIENDS LIST & PRIVATE CHAT MODAL (Accessible from Top Bar Friends Icon)
+// 7. FRIENDS LIST & PRIVATE CHAT (Club tab and notification dialog)
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun FriendsAndPrivateChatModalDialog(
     controller: SegaAppController,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    inline: Boolean = false
 ) {
     val activeFriend = controller.activePrivateChatFriend
     var dmInput by remember { mutableStateOf("") }
     var friendPendingDelete by remember { mutableStateOf<UserProfile?>(null) }
 
-    SegaModalDialog(
-        title = if (activeFriend != null) "گفتگوی خصوصی با ${activeFriend.displayName}" else "دوستان شما",
-        subtitle = if (activeFriend != null) {
-            if (activeFriend.online) "آنلاین • پیام مستقیم" else "آفلاین"
-        } else {
-            "برای گفتگو روی نام دوست خود بزنید یا لیست دوستان را مدیریت کنید"
-        },
-        icon = if (activeFriend != null) Icons.Default.Forum else Icons.Default.People,
-        onDismiss = {
-            controller.activePrivateChatFriend = null
-            onDismiss()
-        }
-    ) {
+    val content: @Composable ColumnScope.() -> Unit = {
         if (activeFriend != null) {
             // ─── PRIVATE CHAT VIEW WITH SELECTED FRIEND ─────────────────────
             Row(
@@ -2625,6 +2554,29 @@ fun FriendsAndPrivateChatModalDialog(
                 }
             }
         }
+    }
+
+    if (inline) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(SegaDimens.md),
+            verticalArrangement = Arrangement.spacedBy(SegaDimens.md)) {
+            Text(activeFriend?.displayName ?: "دوستان شما", style = SegaTypography.Headline)
+            content()
+        }
+    } else {
+        SegaModalDialog(
+            title = if (activeFriend != null) "گفتگوی خصوصی با ${activeFriend.displayName}" else "دوستان شما",
+            subtitle = if (activeFriend != null) {
+                if (activeFriend.online) "آنلاین • پیام مستقیم" else "آفلاین"
+            } else {
+                "برای گفتگو روی نام دوست خود بزنید یا لیست دوستان را مدیریت کنید"
+            },
+            icon = if (activeFriend != null) Icons.Default.Forum else Icons.Default.People,
+            onDismiss = {
+                controller.activePrivateChatFriend = null
+                onDismiss()
+            },
+            content = content
+        )
     }
 
     // Confirmation Dialog Before Removing a Friend
