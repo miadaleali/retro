@@ -130,6 +130,7 @@ class WsHub {
       let activeHokmRoomId = null;
       let activeHokmSeat = -1;
       for (const [rId, r] of this.hokmRooms) {
+        if (r.spades && query.spades !== '1') continue;
         if (r.shelemRules && query.shelem !== '1') continue;
         const present = query.appActive !== 'false' || this.hasHokmSocket(safeUser.id, rId);
         if (r.seats.some(s => s.userId === safeUser.id)) this.setHokmPresence(r, safeUser.id, present);
@@ -147,6 +148,7 @@ class WsHub {
         session: query.session,
         separateVoice: query.voiceV === '1',
         appActive: query.appActive !== 'false',
+        supportsSpades: query.spades === '1',
         supportsShelem: query.shelem === '1',
         supportsNintendo: query.nintendo === '1',
         currentRoomId: activeSegaRoomId,
@@ -168,6 +170,7 @@ class WsHub {
         games: query.nintendo === '1' ? RETRO_GAMES : SEGA_GAMES,
         rooms: this.getPublicRoomsList(query.nintendo === '1'),
         hokmRooms: this.getHokmRoomsList(),
+        spadesRooms: this.getHokmRoomsList(false, true),
         shelemRooms: this.getHokmRoomsList(true),
         shelemTableVersion: 2,
         backgammonVersion: 1,
@@ -405,10 +408,10 @@ class WsHub {
     }
   }
 
-  getHokmRoomsList(shelem = false) {
+  getHokmRoomsList(shelem = false, spades = false) {
     const list = [];
     for (const [, room] of this.hokmRooms) {
-      if (Boolean(room.shelemRules) === shelem) list.push(this.serializeHokmRoom(room));
+      if (Boolean(room.spades) === spades && Boolean(room.shelemRules) === shelem) list.push(this.serializeHokmRoom(room));
     }
     return list.sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -424,6 +427,7 @@ class WsHub {
       chatEnabled: room.chatEnabled !== false,
       voiceEnabled: room.voiceEnabled !== false,
       status: room.status || 'waiting',
+      spades: room.spades,
       shelemRules: room.shelemRules,
       teamScore: room.shelem?.score || room.gameState?.teamScore || [0, 0],
       seats: room.seats,
@@ -436,6 +440,7 @@ class WsHub {
       type: 'lobby_update',
       rooms: this.getPublicRoomsList(),
       hokmRooms: this.getHokmRoomsList(),
+      spadesRooms: this.getHokmRoomsList(false, true),
       shelemRooms: this.getHokmRoomsList(true),
       onlineUsers: this.getOnlineUsersList(),
     };
@@ -787,6 +792,8 @@ class WsHub {
 
       // ─── SHAHSARA 4-PLAYER HOKM MULTIPLAYER ROOMS ───────────────────────────
       case 'create_hokm_room': {
+        const spades = msg.gameType === 'spades';
+        if (spades && !client.supportsSpades) return;
         let shelemRules;
         if (msg.gameType === 'shelem') {
           try { shelemRules = Shelem.options(msg); }
@@ -795,9 +802,10 @@ class WsHub {
         this.leaveCurrentHokmRoom(ws);
         const roomId = 'HK' + Math.random().toString(36).substring(2, 6).toUpperCase();
         const password = (msg.password || '').trim();
-        const targetScore = shelemRules?.targetScore || ([1, 3, 5, 7].includes(msg.targetScore) ? msg.targetScore : 7);
+        const targetScore = spades ? ([250, 500, 750].includes(msg.targetScore) ? msg.targetScore : 500)
+          : shelemRules?.targetScore || ([1, 3, 5, 7].includes(msg.targetScore) ? msg.targetScore : 7);
         const minLevel = Math.max(0, Math.min(500, parseInt(msg.minLevel, 10) || 0));
-        const roomName = (msg.roomName || `میز حکم ${user.displayName}`).trim().slice(0, 40);
+        const roomName = (msg.roomName || `میز ${spades ? 'اسپیدز' : 'حکم'} ${user.displayName}`).trim().slice(0, 40);
 
         const seats = [0, 1, 2, 3].map(idx => ({
           seatIndex: idx,
@@ -824,6 +832,7 @@ class WsHub {
           status: 'waiting',
           seats,
           lastJoinOrder: 0,
+          spades,
           shelemRules,
           gameState: null,
           createdAt: Date.now(),
@@ -849,11 +858,14 @@ class WsHub {
           this.send(ws, { type: 'error', message: 'این میز حکم بسته شده است' });
           return;
         }
+        if (room.spades && !client.supportsSpades) {
+          return this.send(ws, { type: 'error', message: 'برای بازی اسپیدز نسخهٔ جدید باشگاه را نصب کنید.' });
+        }
         if (room.shelemRules && !client.supportsShelem) {
           return this.send(ws, { type: 'error', message: 'برای بازی شلم نسخهٔ جدید باشگاه را نصب کنید.' });
         }
         if (room.password && room.password !== (msg.password || '').trim() && !room.seats.some(s => s.userId === user.id)) {
-          this.send(ws, { type: 'error', message: 'رمز میز خصوصی حکم نادرست است 🔒' });
+          this.send(ws, { type: 'error', message: `رمز میز خصوصی ${room.spades ? 'اسپیدز' : 'حکم'} نادرست است 🔒` });
           return;
         }
 
@@ -984,10 +996,10 @@ class WsHub {
           senderUsername: user.username,
           senderPhotoUrl: user.photoUrl || '',
           avatarColor: user.avatarColor,
-          text: `🃏 منتظر یار و حریف در میز «${room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
+          text: `🃏 منتظر یار و حریف در میز «${room.spades ? "اسپیدز" : room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
           roomInvite: {
             roomId: room.id,
-            gameTitle: room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
+            gameTitle: room.spades ? `اسپیدز ${room.targetScore} امتیازی` : room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
             isPrivate: !!room.password,
           },
           timestamp: Date.now(),
@@ -995,7 +1007,7 @@ class WsHub {
         this.publicMessages.push(chatItem);
         if (this.publicMessages.length > 60) this.publicMessages.shift();
         this.broadcastAll({ type: 'public_chat_message', message: chatItem });
-        this.send(ws, { type: 'toast', message: 'میز حکم در چت عمومی باشگاه به اشتراک گذاشته شد 📢' });
+        this.send(ws, { type: 'toast', message: `میز ${room.spades ? 'اسپیدز' : 'حکم'} در چت عمومی باشگاه به اشتراک گذاشته شد 📢` });
         break;
       }
 
@@ -1031,6 +1043,9 @@ class WsHub {
           return;
         }
         if (!game || game.roomId !== roomId || !Array.isArray(game.players)) return;
+        if (Boolean(room.spades) !== Boolean(game.spades)) return;
+        if (room.spades && (game.phase !== 'BIDDING' || game.targetScore !== room.targetScore ||
+            game.trumpSuit !== 'spade' || game.spades.bids?.length !== 4)) return;
         const canStart = room.seats.every(seat => {
           const player = game.players.find(p => p.seatIndex === seat.seatIndex);
           if (!player) return false;
@@ -1072,7 +1087,11 @@ class WsHub {
         const membersMatch = game.players?.length === active.players.length &&
           active.players.every(p => game.players.some(n => p.seatIndex === n.seatIndex &&
             p.userId === n.userId && p.isBot === n.isBot));
-        if (!membersMatch || game.adminSeatIndex !== active.adminSeatIndex ||
+        if (Boolean(room.spades) !== Boolean(game.spades) ||
+            (room.spades && (game.trumpSuit !== 'spade' || game.targetScore !== room.targetScore ||
+              !Array.isArray(game.spades.bids) || game.spades.bids.length !== 4 ||
+              game.spades.bids.some(n => !Number.isInteger(n) || n < (game.phase === 'BIDDING' || game.phase === 'GAME_OVER' ? -1 : 0) || n > 13))) ||
+            !membersMatch || game.adminSeatIndex !== active.adminSeatIndex ||
             (game.rosterVersion != null && game.rosterVersion !== (active.rosterVersion || 0)) ||
             (msg.baseVersion != null && msg.baseVersion !== active.stateVersion)) {
           this.send(ws, { type: 'hokm_state_sync', gameState: active });
@@ -1088,7 +1107,7 @@ class WsHub {
         // A late tap or timeout must not reopen an already conceded hand.
         if (game.lastHandResult?.conceded || game.handsPlayed < active.handsPlayed ||
             (room.concededHand === active.handsPlayed && active.phase === 'HAND_COMPLETE' &&
-             !(game.phase === 'SELECTING_TRUMP' && game.handsPlayed === active.handsPlayed + 1 &&
+             !(game.phase === (room.spades ? 'BIDDING' : 'SELECTING_TRUMP') && game.handsPlayed === active.handsPlayed + 1 &&
                game.teamScore?.every((score, i) => score === active.teamScore[i]) &&
                game.hakemSeatIndex === active.hakemSeatIndex))) {
           this.send(ws, { type: 'hokm_state_sync', gameState: active });
@@ -1188,7 +1207,7 @@ class WsHub {
           room: this.serializeHokmRoom(room),
           password: room.password || '',
         });
-        this.send(ws, { type: 'toast', message: 'دعوت‌نامه میز حکم برای دوست شما ارسال شد 📨' });
+        this.send(ws, { type: 'toast', message: `دعوت‌نامه میز ${room.spades ? 'اسپیدز' : 'حکم'} برای دوست شما ارسال شد 📨` });
         break;
       }
 
@@ -1450,7 +1469,7 @@ class WsHub {
     const turn = game.phase === 'SELECTING_TRUMP' ? game.hakemSeatIndex : game.currentTurnSeatIndex;
     const player = game.players.find(p => p.seatIndex === turn);
     if (!player) return;
-    const needsHuman = ['PLAYING', 'SELECTING_TRUMP'].includes(game.phase) && !player.isBot;
+    const needsHuman = ['PLAYING', 'SELECTING_TRUMP', 'BIDDING'].includes(game.phase) && !player.isBot;
     const userId = needsHuman ? player.userId : game.players[game.adminSeatIndex]?.userId || room.hostId;
     const key = [userId, game.matchId, game.handsPlayed, game.phase, turn, game.completedTricks?.length, game.currentTrickPlays?.length].join('/');
     if (room.turnGuard?.key === key) return;
@@ -1565,6 +1584,23 @@ class WsHub {
   finishConcededHand(room, team) {
     const game = room.gameState;
     const winner = 1 - team;
+    if (room.spades) {
+      // A concession forfeits the bidding team's contracts and awards the opponents theirs.
+      const delta = [0, 0];
+      game.spades.bids.forEach((bid, seat) => {
+        delta[seat % 2] += (seat % 2 === winner ? 1 : -1) * (bid === 0 ? 100 : bid * 10);
+      });
+      const score = delta.map((change, i) => game.teamScore[i] + change);
+      const over = score[winner] >= game.targetScore && score[winner] > score[team];
+      room.concededHand = game.handsPlayed;
+      this.publishHokmGame(room, { ...game, currentTrickPlays: [], teamScore: score,
+        spades: { ...game.spades, delta }, phase: over ? 'GAME_OVER' : 'HAND_COMPLETE', stateVersion: Date.now(),
+        lastHandResult: { winnerTeamIndex: winner, teamTricks0: game.teamTricksThisHand[0],
+          teamTricks1: game.teamTricksThisHand[1], isKoot: false, isHakemKoot: false,
+          pointsAwarded: delta[winner], newHakemSeatIndex: game.hakemSeatIndex, conceded: true },
+        gameResult: over ? { winnerTeamIndex: winner, finalScore: score, reason: 'SCORE_REACHED' } : null });
+      return;
+    }
     const tricks = [...game.teamTricksThisHand];
     tricks[winner] = 7;
     const score = [...game.teamScore];

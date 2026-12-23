@@ -59,6 +59,17 @@ class ConsoleUiTest {
         ui.onNodeWithText("ارسال").assertIsDisplayed()
     }
 
+    @Test fun spadesOpensTheSharedLobbyWithItsOwnTables() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent {
+            if (c.currentScreen == AppScreen.HOKM_LOBBY) HokmLobbyScreen(c)
+            else ArcadeLibrary(c)
+        }
+        ui.onNodeWithText("اسپیدز").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین اسپیدز").assertIsDisplayed()
+        ui.onNodeWithText("میزهای آنلاین حکم").assertDoesNotExist()
+    }
+
     @Test fun clubMenu() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent { Box(Modifier.fillMaxSize().safeDrawingPadding()) { ConsoleHubScreen(c) } }

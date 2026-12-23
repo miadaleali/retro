@@ -241,6 +241,7 @@ enum class HokmPhase {
     WAITING_FOR_PLAYERS,
     SELECTING_HAKEM,
     SELECTING_TRUMP,
+    BIDDING,
     PLAYING,
     TRICK_COMPLETE,
     HAND_COMPLETE,
@@ -434,10 +435,11 @@ data class HokmRoomInfo(
     val seats: List<HokmPlayerSlot> = List(4) { HokmPlayerSlot(seatIndex = it) },
     val teamScore: List<Int> = listOf(0, 0),
     val shelem: ShelemRules? = null,
-    val usesRoomShelem: Boolean = false
+    val usesRoomShelem: Boolean = false,
+    val spades: Boolean = false
 ) {
-    val gameName get() = if (shelem == null) "حکم" else "شلم"
-    val targetLabel get() = if (shelem == null) "$targetScore دستی" else "$targetScore امتیازی"
+    val gameName get() = if (spades) "اسپیدز" else if (shelem == null) "حکم" else "شلم"
+    val targetLabel get() = if (!spades && shelem == null) "$targetScore دستی" else "$targetScore امتیازی"
     val occupiedCount: Int get() = seats.count { it.isOccupied }
     val isFull: Boolean get() = occupiedCount == 4
     val readyToStart: Boolean get() = status == "waiting" && occupiedCount > 0 && seats.all { it.isEmpty || it.isReady }
@@ -469,7 +471,8 @@ data class HokmGameState(
     val gameResult: GameResult? = null,
     val stateVersion: Long = System.currentTimeMillis(),
     val rosterVersion: Int = 0,
-    val matchId: String = ""
+    val matchId: String = "",
+    val spades: SpadesRound? = null
 ) {
     companion object {
         fun teamFor(seatIndex: Int): Int = seatIndex % 2
@@ -561,6 +564,7 @@ data class HokmGameState(
                 gameResult = GameResult.fromJson(obj.optJSONObject("gameResult")),
                 rosterVersion = obj.optInt("rosterVersion"),
                 matchId = obj.optString("matchId"),
+                spades = obj.optJSONObject("spades")?.let { SpadesRound.read(it) },
                 stateVersion = obj.optLong("stateVersion", System.currentTimeMillis())
             )
         }
@@ -570,6 +574,7 @@ data class HokmGameState(
         put("roomId", roomId)
         put("phase", phase.name)
         put("matchId", matchId)
+        spades?.let { put("spades", it.toJson()) }
         put("rosterVersion", rosterVersion)
         put("players", JSONArray().apply { players.forEach { put(it.toJson()) } })
         put("adminSeatIndex", adminSeatIndex)
@@ -631,6 +636,7 @@ object HokmEngine {
         val baseState = HokmGameState(
             matchId = java.util.UUID.randomUUID().toString(),
             roomId = room.id,
+            spades = if (room.spades) SpadesRound() else null,
             phase = HokmPhase.WAITING_FOR_PLAYERS,
             players = filledSeats,
             adminSeatIndex = adminSeat,
@@ -648,6 +654,20 @@ object HokmEngine {
 
     fun startNewHand(state: HokmGameState): HokmGameState {
         val deck = HokmDeck.shuffled()
+        state.spades?.let { previous ->
+            val subsequent = state.phase == HokmPhase.HAND_COMPLETE
+            val first = if (subsequent) HokmGameState.nextSeat(state.hakemSeatIndex) else state.adminSeatIndex
+            return state.copy(
+                phase = HokmPhase.BIDDING, trumpSuit = CardSuit.SPADE,
+                spades = SpadesRound(bags = previous.bags),
+                handsPlayed = state.handsPlayed + if (subsequent) 1 else 0,
+                hakemSeatIndex = first, leadSeatIndex = first, currentTurnSeatIndex = first,
+                playerHands = deck.chunked(13).map { sortHand(it, CardSuit.SPADE) },
+                currentTrickPlays = emptyList(), completedTricks = emptyList(),
+                teamTricksThisHand = listOf(0, 0), lastHandResult = null,
+                stateVersion = System.currentTimeMillis()
+            )
+        }
         val (rawHands, remaining) = HokmDeck.dealFirst5(deck)
         val hands = rawHands.map { sortHand(it) }
         val hakem = state.hakemSeatIndex
@@ -802,6 +822,29 @@ object HokmEngine {
         return if (sameSuit.isNotEmpty()) sameSuit else hand
     }
 
+    fun bid(state: HokmGameState, seat: Int, value: Int, auto: Boolean = false): HokmGameState? {
+        val round = state.spades ?: return null
+        if (state.phase != HokmPhase.BIDDING || seat !in 0..3 || seat != state.currentTurnSeatIndex ||
+            value !in 0..13 || round.bids[seat] != -1) return null
+        val (players, votes, timeout) = applyPlayerTurnActivity(state, seat, auto)
+        if (timeout != null) return timeout
+        val bids = round.bids.toMutableList().apply { set(seat, value) }
+        return state.copy(
+            spades = round.copy(bids = bids), players = players, voteEndSeats = votes,
+            currentTurnSeatIndex = HokmGameState.nextSeat(seat),
+            phase = if (-1 in bids) HokmPhase.BIDDING else HokmPhase.PLAYING,
+            stateVersion = System.currentTimeMillis()
+        )
+    }
+
+    fun legalCards(state: HokmGameState, hand: List<HokmCard>): List<HokmCard> {
+        if (state.spades != null && state.currentTrickPlays.isEmpty() &&
+            state.completedTricks.none { trick -> trick.plays.any { it.card.suit == CardSuit.SPADE } }) {
+            return hand.filter { it.suit != CardSuit.SPADE }.ifEmpty { hand }
+        }
+        return legalCards(hand, state.currentTrickPlays)
+    }
+
     fun playCard(
         state: HokmGameState,
         seatIndex: Int,
@@ -820,13 +863,7 @@ object HokmEngine {
             return Pair(null, null)
         }
 
-        // Follow-suit rule (silently reject illegal card click without printing any toast)
-        if (state.currentTrickPlays.isNotEmpty()) {
-            val ledSuit = state.currentTrickPlays.first().card.suit
-            if (card.suit != ledSuit && hand.any { it.suit == ledSuit }) {
-                return Pair(null, null)
-            }
-        }
+        if (card !in legalCards(state, hand)) return Pair(null, null)
 
         val (updatedPlayers, updatedVotes, timedOutState) = applyPlayerTurnActivity(
             state = state,
@@ -902,13 +939,13 @@ object HokmEngine {
         newTeamTricks[winnerTeam] = newTeamTricks[winnerTeam] + 1
 
         // Hand ends as soon as any team reaches 7 tricks!
-        if (newTeamTricks[0] >= HokmConstants.TRICK_COUNT_TO_WIN_HAND ||
-            newTeamTricks[1] >= HokmConstants.TRICK_COUNT_TO_WIN_HAND
+        if (state.spades == null && (newTeamTricks[0] >= HokmConstants.TRICK_COUNT_TO_WIN_HAND ||
+            newTeamTricks[1] >= HokmConstants.TRICK_COUNT_TO_WIN_HAND)
         ) {
             return resolveHand(state, state.playerHands, newCompleted, newTeamTricks)
         }
 
-        return state.copy(
+        val collected = state.copy(
             phase = HokmPhase.PLAYING,
             currentTrickPlays = emptyList(),
             leadSeatIndex = winnerSeat,
@@ -917,6 +954,7 @@ object HokmEngine {
             completedTricks = newCompleted,
             stateVersion = System.currentTimeMillis()
         )
+        return if (state.spades != null && newCompleted.size == 13) state.spades.finish(collected) else collected
     }
 
     fun beats(
@@ -1087,6 +1125,31 @@ object HokmBot {
                 if (ha >= hb) a else b
             }
         }
+    }
+
+    fun chooseCard(state: HokmGameState): HokmCard {
+        val seat = state.currentTurnSeatIndex
+        val legal = HokmEngine.legalCards(state, state.playerHands[seat])
+        val plays = state.currentTrickPlays
+        val round = state.spades
+        if (round != null) {
+            val team = seat % 2
+            val partner = HokmGameState.partnerOf(seat)
+            val fulfilled = state.teamTricksThisHand[team] >= round.bids[seat] + round.bids[partner]
+            val avoidTrick = round.bids[seat] == 0 || (fulfilled && round.bids[partner] != 0)
+            if (plays.isEmpty()) {
+                return if (avoidTrick) legal.minBy { it.rankValue } else legal.maxBy { it.rankValue }
+            }
+            val winner = currentWinner(plays, state.trumpSuit)
+            val winning = legal.filter { HokmEngine.beats(it, winner.card, plays.first().card.suit, state.trumpSuit) }
+            if (winner.seatIndex == partner && round.bids[partner] == 0) {
+                winning.minByOrNull { it.rankValue }?.let { return it }
+            }
+            if (avoidTrick) {
+                legal.filterNot { it in winning }.maxByOrNull { it.rankValue }?.let { return it }
+            }
+        }
+        return chooseCard(legal, plays, state.trumpSuit, seat)
     }
 
     fun chooseCard(

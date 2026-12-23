@@ -147,7 +147,7 @@ internal fun TeamScore(label: String, score: Int, target: Int, tricks: Int, acce
                 fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            repeat(7) { index ->
+            repeat(if (target >= 250) 13 else 7) { index ->
                 Box(Modifier.weight(1f).height(4.dp).clip(CircleShape)
                     .background(if (index < tricks) accent else SegaColors.BorderSubtle))
             }

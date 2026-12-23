@@ -120,6 +120,7 @@ internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = M
                 Column(Modifier.weight(1f)
                     .arcadeKey(deep, light, SegaDimens.ShapeLg) {
                         if (console) controller.retroConsole = RetroConsole.SEGA
+                        controller.spadesLobby = false
                         controller.shelemLobby = game.id == "shelem"
                         controller.currentScreen = if (console) AppScreen.SEGA_LOBBY else AppScreen.HOKM_LOBBY
                     }.background(Brush.verticalGradient(listOf(light.copy(alpha = .8f), Color.Transparent)))
@@ -140,6 +141,21 @@ internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = M
                 }
             }
         }
+        val spades = SHAHSARA_CARD_GAMES.first { it.id == "spades" }
+        Row(Modifier.fillMaxWidth()
+            .arcadeKey(SegaColors.SurfaceElevated, SegaColors.GenesisGold, SegaDimens.ShapeLg) {
+                controller.shelemLobby = false
+                controller.spadesLobby = true
+                controller.currentScreen = AppScreen.HOKM_LOBBY
+            }.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ShahsaraAssetImage(spades.iconAsset, modifier = Modifier.size(62.dp), contentScale = ContentScale.Fit)
+            Column(Modifier.weight(1f)) {
+                Text(spades.titleFa, style = SegaTypography.Title)
+                Text("چهار نفره · تیمی با دوستان یا ربات", style = SegaTypography.Caption)
+            }
+            Icon(Icons.Default.PlayArrow, "ورود به اسپیدز", tint = SegaColors.GenesisGold)
+        }
         val nard = SHAHSARA_CARD_GAMES.first { it.id == "backgammon" }
         Row(Modifier.fillMaxWidth()
             .arcadeKey(SegaColors.SurfaceElevated, SegaColors.GenesisGold, SegaDimens.ShapeLg) { controller.currentScreen=AppScreen.BACKGAMMON }
@@ -153,7 +169,7 @@ internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = M
             Icon(Icons.Default.PlayArrow,"ورود به تخته‌نرد",tint=SegaColors.GenesisGold)
         }
         CatalogShelf("کنسول‌های دیگر", SHAHSARA_RETRO_GAMES.filterNot { it.isSegaConsole }, controller)
-        CatalogShelf("بازی‌های کارتی و فکری دیگر", SHAHSARA_CARD_GAMES.filterNot { it.id in setOf("hokm","shelem","backgammon") }, controller)
+        CatalogShelf("بازی‌های کارتی و فکری دیگر", SHAHSARA_CARD_GAMES.filterNot { it.id in setOf("hokm","shelem","spades","backgammon") }, controller)
     }
 }
 

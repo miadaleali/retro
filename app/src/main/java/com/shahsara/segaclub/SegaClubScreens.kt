@@ -2228,7 +2228,7 @@ fun UserProfileDialog(
 
     SegaModalDialog(
         title = "پروفایل بازیکن",
-        subtitle = if (bot) "ربات میز حکم" else "@${profile.username}",
+        subtitle = if (bot) "ربات میز ${controller.currentHokmRoom?.gameName ?: "حکم"}" else "@${profile.username}",
         icon = Icons.Default.Person,
         onDismiss = onDismiss
     ) {

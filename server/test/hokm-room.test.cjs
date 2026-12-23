@@ -611,3 +611,26 @@ test('card room relays old and new audio formats only to current participants', 
   mic.emit('message',Buffer.alloc(400,0),true);
   assert.equal(players[1].last('voice_chunk'),legacy);
 });
+
+test('Spades uses separate listings, compatible seats, private join and shared table chat', async () => {
+  const { hub, player } = club();
+  const host = player('host'), guest = player('guest');
+  hub.clients.get(host.ws).supportsSpades = true;
+  await host.send('create_hokm_room', { gameType: 'spades', password: 'table', targetScore: 500 });
+  const room = host.last('hokm_room_joined').room;
+  assert.equal(room.spades, true);
+  assert.equal(room.targetScore, 500);
+  assert.equal(hub.getHokmRoomsList().length, 0);
+  assert.equal(hub.getHokmRoomsList(true).length, 0);
+  assert.equal(hub.getHokmRoomsList(false, true)[0].id, room.id);
+  const join = { roomId: room.id, preferredSeat: 2, password: 'table' };
+  await guest.send('join_hokm_room', join);
+  assert.equal(guest.last('hokm_room_joined'), undefined);
+  hub.clients.get(guest.ws).supportsSpades = true;
+  await guest.send('join_hokm_room', { ...join, password: 'wrong' });
+  assert.equal(guest.last('hokm_room_joined'), undefined);
+  await guest.send('join_hokm_room', join);
+  assert.equal(guest.last('hokm_room_joined').mySeat, 2);
+  await guest.send('hokm_table_chat', { text: 'ready' });
+  assert.equal(host.last('hokm_table_chat_message').message.text, 'ready');
+});

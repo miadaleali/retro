@@ -122,6 +122,8 @@ class SegaAppController(context: Context) {
     private var shelemOperation = 0L
     private data class FlagIntent(val match: String, val round: Int, val color: String, val raised: Boolean)
     private var roomFlagIntent: FlagIntent? = null
+    var spadesLobby by mutableStateOf(false)
+    private var serverSupportsSpades = false
     var shelemLobby by mutableStateOf(false)
     var shelemState by mutableStateOf<JSONObject?>(null)
         private set
@@ -145,6 +147,10 @@ class SegaAppController(context: Context) {
     private var hokmActionJob: kotlinx.coroutines.Job? = null
 
     // Persisted Room Creation Preferences (Remembered across sessions)
+    var savedSpadesTarget: Int
+        get() = prefs.getInt("pref_spades_target", 500)
+        set(value) = prefs.edit().putInt("pref_spades_target", value).apply()
+
     var savedHokmHandCount: Int
         get() = prefs.getInt("pref_hokm_hand_count", 7)
         set(value) = prefs.edit().putInt("pref_hokm_hand_count", value).apply()
@@ -700,7 +706,7 @@ class SegaAppController(context: Context) {
         if (authToken.isBlank()) return
         socketSession = java.util.UUID.randomUUID().toString()
         val req = Request.Builder()
-            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
+            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
             .build()
 
         sessionNetwork = appContext.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork
@@ -803,6 +809,7 @@ class SegaAppController(context: Context) {
                 if (activeHokmObj != null) {
                     concessionSeats = emptySet()
                     val restoredRoom = parseHokmRoom(activeHokmObj)
+                    selectCardLobby(restoredRoom)
                     currentHokmRoom = restoredRoom
                     myHokmSeat = obj.optInt("myHokmSeat", 0).coerceIn(0, 3)
                     val activeGameObj = obj.optJSONObject("activeHokmGameState")
@@ -946,7 +953,7 @@ class SegaAppController(context: Context) {
             }
             "hokm_room_joined" -> {
                 val rObj = obj.optJSONObject("room") ?: return
-                currentHokmRoom = parseHokmRoom(rObj)
+                currentHokmRoom = parseHokmRoom(rObj).also { selectCardLobby(it) }
                 myHokmSeat = obj.optInt("mySeat", 0)
                 concessionSeats = emptySet()
                 hokmTableChat.clear()
@@ -1076,6 +1083,10 @@ class SegaAppController(context: Context) {
         val hkArr = obj.optJSONArray("hokmRooms")
         if (hkArr != null) {
             hokmRooms.clear()
+            serverSupportsSpades = obj.has("spadesRooms")
+            obj.optJSONArray("spadesRooms")?.let { tables ->
+                for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
+            }
             obj.optJSONArray("shelemRooms")?.let { tables ->
                 for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
             }
@@ -1100,7 +1111,7 @@ class SegaAppController(context: Context) {
             if (s.seatIndex in 0..3) seats[s.seatIndex] = s
         }
         val rawName = o.optString("name", "میز حکم")
-        val label = if (o.optJSONObject("shelemRules") == null) ShelemRoomLabel.parse(rawName) else null
+        val label = if (!o.optBoolean("spades") && o.optJSONObject("shelemRules") == null) ShelemRoomLabel.parse(rawName) else null
         return HokmRoomInfo(
             id = o.optString("id"),
             name = label?.name ?: rawName,
@@ -1112,6 +1123,7 @@ class SegaAppController(context: Context) {
             voiceEnabled = o.optBoolean("voiceEnabled", true),
             status = o.optString("status", "waiting"),
             seats = seats,
+            spades = o.optBoolean("spades"),
             usesRoomShelem = label != null,
             shelem = label?.rules ?: o.optJSONObject("shelemRules")?.let { ShelemRules(it.optBoolean("jokers"), it.optBoolean("aerial"), it.optBoolean("threePass")) },
             teamScore = List(2) { o.optJSONArray("teamScore")?.optInt(it) ?: 0 }
@@ -1130,11 +1142,16 @@ class SegaAppController(context: Context) {
         voiceEnabled: Boolean,
         shelem: ShelemRules? = null
     ) {
+        if (spadesLobby && !serverSupportsSpades) {
+            showToast("برای ساخت میز اسپیدز، سرور باشگاه باید به‌روز شود.")
+            return
+        }
         val roomLabel = if (shelem != null && !serverSupportsShelem) {
             ShelemRoomLabel(targetScore, shelem, roomName.trim().ifEmpty { "میز شلم" }).encode()
         } else roomName
         // Persist user's room creation settings for next time
-        if (shelem == null) savedHokmHandCount = targetScore
+        if (spadesLobby) savedSpadesTarget = targetScore
+        else if (shelem == null) savedHokmHandCount = targetScore
         savedHokmMinLevel = minLevel
         savedHokmIsPrivate = isPrivate
         savedHokmPassword = password
@@ -1144,6 +1161,7 @@ class SegaAppController(context: Context) {
 
         sendWsJson(JSONObject().apply {
             put("type", "create_hokm_room")
+            if (spadesLobby) put("gameType", "spades")
             if (shelem != null && serverSupportsShelem) {
                 put("gameType", "shelem")
                 put("jokers", shelem.jokers)
@@ -1438,10 +1456,15 @@ class SegaAppController(context: Context) {
         }
     }
 
+    private fun selectCardLobby(room: HokmRoomInfo) {
+        spadesLobby = room.spades
+        shelemLobby = room.shelem != null
+    }
+
     private fun enterHokmWaitingRoom(room: HokmRoomInfo) {
         finishedShelemRoom = null
         clearRoomShelem()
-        shelemLobby = room.shelem != null
+        selectCardLobby(room)
         concessionSeats = emptySet()
         hokmActionJob?.cancel()
         currentHokmGame = null
@@ -1606,6 +1629,18 @@ class SegaAppController(context: Context) {
                         updateHokmGameState(next, broadcastToPeers = true)
                     }
                 }
+                HokmPhase.BIDDING -> {
+                    val seat = state.currentTurnSeatIndex
+                    val player = state.players[seat]
+                    if (player.isBot || isLocalHokmRoom || (seat != myHokmSeat &&
+                            (!player.isConnected || player.botRoundsPlayed > 0))) {
+                        kotlinx.coroutines.delay(if (player.isBot) 750L else
+                            HokmConstants.getTurnTimeoutMs(player, seat in state.voteEndSeats))
+                        if (currentHokmGame != state) return@launch
+                        HokmEngine.bid(state, seat, estimateSpadesBid(state.playerHands[seat]), auto = !player.isBot)
+                            ?.let { updateHokmGameState(it) }
+                    }
+                }
                 HokmPhase.SELECTING_TRUMP -> {
                     val hakemPlayer = state.players.getOrNull(state.hakemSeatIndex)
                     if (hakemPlayer?.isBot == true) {
@@ -1642,12 +1677,7 @@ class SegaAppController(context: Context) {
                         if (cur.phase == HokmPhase.PLAYING && cur.currentTurnSeatIndex == state.currentTurnSeatIndex) {
                             val botHand = cur.playerHands.getOrNull(cur.currentTurnSeatIndex).orEmpty()
                             if (botHand.isNotEmpty()) {
-                                val chosenCard = HokmBot.chooseCard(
-                                    hand = botHand,
-                                    currentPlays = cur.currentTrickPlays,
-                                    trump = cur.trumpSuit,
-                                    mySeat = cur.currentTurnSeatIndex
-                                )
+                                val chosenCard = HokmBot.chooseCard(cur)
                                 val (next, _) = HokmEngine.playCard(cur, cur.currentTurnSeatIndex, chosenCard)
                                 if (next != null) {
                                     updateHokmGameState(next, broadcastToPeers = true)
@@ -1661,12 +1691,7 @@ class SegaAppController(context: Context) {
                         if (cur.phase == HokmPhase.PLAYING && cur.currentTurnSeatIndex == state.currentTurnSeatIndex) {
                             val pHand = cur.playerHands.getOrNull(cur.currentTurnSeatIndex).orEmpty()
                             if (pHand.isNotEmpty()) {
-                                val chosenCard = HokmBot.chooseCard(
-                                    hand = pHand,
-                                    currentPlays = cur.currentTrickPlays,
-                                    trump = cur.trumpSuit,
-                                    mySeat = cur.currentTurnSeatIndex
-                                )
+                                val chosenCard = HokmBot.chooseCard(cur)
                                 val (next, _) = HokmEngine.playCard(cur, cur.currentTurnSeatIndex, chosenCard, isAutoPlay = true)
                                 if (next != null) {
                                     updateHokmGameState(next, broadcastToPeers = true)

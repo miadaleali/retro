@@ -97,8 +97,8 @@ fun HokmLobbyScreen(controller: SegaAppController) {
     var passwordSeat by remember { mutableIntStateOf(-1) }
     var roomPasswordInput by remember { mutableStateOf("") }
 
-    val gameName = if (controller.shelemLobby) "شلم" else "حکم"
-    val rooms = controller.hokmRooms.filter { (it.shelem != null) == controller.shelemLobby }
+    val gameName = if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
+    val rooms = controller.hokmRooms.filter { it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
     val myUserId = controller.currentUser?.id ?: ""
     val myOpenRoom = remember(rooms.toList(), myUserId) {
         if (myUserId.isBlank()) null
@@ -224,7 +224,7 @@ fun HokmLobbyScreen(controller: SegaAppController) {
                                     .padding(8.dp)
                             ) {
                                 ShahsaraAssetImage(
-                                    assetPath = if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
+                                    assetPath = if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
                                     contentDescription = "$gameName",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit
@@ -440,14 +440,15 @@ fun CreateHokmRoomDialog(
     onDismiss: () -> Unit
 ) {
     val shelem = controller.shelemLobby
-    val gameName = if (shelem) "شلم" else "حکم"
+    val spades = controller.spadesLobby
+    val gameName = if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
     var jokers by remember { mutableStateOf(true) }
     var aerial by remember { mutableStateOf(false) }
     var threePass by remember { mutableStateOf(false) }
     var roomName by remember {
         mutableStateOf("میز $gameName ${controller.currentUser?.displayName ?: "شاه‌سرا"}")
     }
-    var selectedHandCount by remember { mutableIntStateOf(if (shelem) 400 else controller.savedHokmHandCount) }
+    var selectedHandCount by remember { mutableIntStateOf(if (spades) controller.savedSpadesTarget else if (shelem) 400 else controller.savedHokmHandCount) }
     var selectedMinLevel by remember { mutableIntStateOf(controller.savedHokmMinLevel) }
     var isPrivate by remember { mutableStateOf(controller.savedHokmIsPrivate) }
     var password by remember { mutableStateOf(controller.savedHokmPassword) }
@@ -479,13 +480,13 @@ fun CreateHokmRoomDialog(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (shelem) "امتیاز پایان بازی" else "تعداد دست بازی (سقف برد)",
+                text = if (spades || shelem) "امتیاز پایان بازی" else "تعداد دست بازی (سقف برد)",
                 style = SegaTypography.BodyBold,
                 color = SegaColors.SegaBlueGlow,
                 fontSize = 12.sp
             )
             SegaStatusPill(
-                text = if (shelem) "$selectedHandCount امتیاز" else "$selectedHandCount دستی",
+                text = if (spades || shelem) "$selectedHandCount امتیاز" else "$selectedHandCount دستی",
                 color = SegaColors.SegaBlueGlow
             )
         }
@@ -494,7 +495,7 @@ fun CreateHokmRoomDialog(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            (if (!shelem) HokmConstants.VALID_HAND_COUNTS else if (jokers) listOf(400,800,1200,1600) else listOf(400,665,1165)).forEach { count ->
+            (if (spades) listOf(250, 500, 750) else if (!shelem) HokmConstants.VALID_HAND_COUNTS else if (jokers) listOf(400,800,1200,1600) else listOf(400,665,1165)).forEach { count ->
                 val isSelected = selectedHandCount == count
                 Box(Modifier.weight(1f).height(54.dp)
                     .arcadeTab(isSelected) { selectedHandCount = count }, contentAlignment = Alignment.Center) {
@@ -510,7 +511,7 @@ fun CreateHokmRoomDialog(
                             color = if (isSelected) Color.White else SegaColors.TextPrimary
                         )
                         Text(
-                            text = if (shelem) "امتیاز" else "دستی",
+                            text = if (spades || shelem) "امتیاز" else "دستی",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isSelected) Color.White else SegaColors.TextSecondary
@@ -1072,7 +1073,7 @@ fun HokmGameplayScreen(controller: SegaAppController) {
     LaunchedEffect(controller.canPlayHokm, activeTurnSeat, state.phase, state.currentTrickPlays.size, state.handsPlayed) {
         if (!controller.canPlayHokm) return@LaunchedEffect
         turnProgressAnim.snapTo(1f)
-        if (state.phase == HokmPhase.PLAYING || state.phase == HokmPhase.SELECTING_TRUMP) {
+        if (state.phase == HokmPhase.PLAYING || state.phase == HokmPhase.BIDDING || state.phase == HokmPhase.SELECTING_TRUMP) {
             turnProgressAnim.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(
@@ -1083,7 +1084,10 @@ fun HokmGameplayScreen(controller: SegaAppController) {
             if (controller.isLocalHokmRoom) return@LaunchedEffect
             // Auto-play if local player's timer finishes
             val cur = controller.currentHokmGame ?: return@LaunchedEffect
-            if (cur.phase == HokmPhase.SELECTING_TRUMP && cur.hakemSeatIndex == mySeat) {
+            if (cur.phase == HokmPhase.BIDDING && cur.currentTurnSeatIndex == mySeat) {
+                HokmEngine.bid(cur, mySeat, estimateSpadesBid(cur.playerHands[mySeat]), auto = true)
+                    ?.let { controller.updateHokmGameState(it) }
+            } else if (cur.phase == HokmPhase.SELECTING_TRUMP && cur.hakemSeatIndex == mySeat) {
                 val myHand = cur.playerHands.getOrNull(mySeat).orEmpty()
                 val autoSuit = HokmBot.chooseTrump(myHand)
                 val (next, _) = HokmEngine.selectTrump(cur, mySeat, autoSuit, isAutoPlay = true)
@@ -1091,7 +1095,7 @@ fun HokmGameplayScreen(controller: SegaAppController) {
             } else if (cur.phase == HokmPhase.PLAYING && cur.currentTurnSeatIndex == mySeat) {
                 val myHand = cur.playerHands.getOrNull(mySeat).orEmpty()
                 if (myHand.isNotEmpty()) {
-                    val autoCard = HokmBot.chooseCard(myHand, cur.currentTrickPlays, cur.trumpSuit, mySeat)
+                    val autoCard = HokmBot.chooseCard(cur)
                     val (next, _) = HokmEngine.playCard(cur, mySeat, autoCard, isAutoPlay = true)
                     if (next != null) controller.updateHokmGameState(next)
                 }
@@ -1105,11 +1109,11 @@ fun HokmGameplayScreen(controller: SegaAppController) {
 
     val myHand = state.playerHands.getOrNull(mySeat).orEmpty()
     val isMyTurnToPlay = state.phase == HokmPhase.PLAYING && state.currentTurnSeatIndex == mySeat
-    val legalCards = remember(myHand, state.currentTrickPlays) {
-        HokmEngine.legalCards(myHand, state.currentTrickPlays)
+    val legalCards = remember(myHand, state.currentTrickPlays, state.completedTricks, state.spades) {
+        HokmEngine.legalCards(state, myHand)
     }
 
-    val turnClockActive = state.phase == HokmPhase.PLAYING || state.phase == HokmPhase.SELECTING_TRUMP
+    val turnClockActive = state.phase == HokmPhase.PLAYING || state.phase == HokmPhase.BIDDING || state.phase == HokmPhase.SELECTING_TRUMP
 
     val finalHand = state.phase == HokmPhase.GAME_OVER && state.gameResult?.reason == GameEndReason.SCORE_REACHED
     val revealHands = state.phase == HokmPhase.HAND_COMPLETE || finalHand
@@ -1123,7 +1127,7 @@ fun HokmGameplayScreen(controller: SegaAppController) {
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TableToolbar("حکم ${state.targetScore.toString().map { "۰۱۲۳۴۵۶۷۸۹"[it.digitToInt()] }.joinToString("")} دستی") {
+                TableToolbar(if (state.spades != null) "اسپیدز ${state.targetScore}" else "حکم ${state.targetScore.toString().map { "۰۱۲۳۴۵۶۷۸۹"[it.digitToInt()] }.joinToString("")} دستی") {
                     if (state.phase in listOf(HokmPhase.SELECTING_TRUMP, HokmPhase.PLAYING, HokmPhase.TRICK_COMPLETE)) {
                         val ownFlag = mySeat in controller.concessionSeats
                         TableAction(Icons.Rounded.OutlinedFlag, if (ownFlag) "پس گرفتن پرچم سفید" else "پرچم سفید برای واگذاری این دور",
@@ -1146,7 +1150,8 @@ fun HokmGameplayScreen(controller: SegaAppController) {
                         HokmTablePlayerBadge(
                             slot = state.players.getOrElse(index) { HokmPlayerSlot(index) },
                             teamColor = if (partnerTeam) HokmCasinoColors.MyTeamBlue else HokmCasinoColors.OpponentRed,
-                            isHakem = state.hakemSeatIndex == index,
+                            isHakem = state.spades == null && state.hakemSeatIndex == index,
+                            bid = state.spades?.bids?.get(index),
                             isCurrentTurn = turnClockActive && activeTurnSeat == index,
                             turnProgress = if (activeTurnSeat == index) turnProgressAnim.value else 0f,
                             hasVotedEnd = index in state.voteEndSeats,
@@ -1189,13 +1194,25 @@ fun HokmGameplayScreen(controller: SegaAppController) {
                         modifier = Modifier
                             .align(Alignment.Center)
                             .then(
-                                if (state.phase == HokmPhase.SELECTING_TRUMP)
+                                if (state.phase == HokmPhase.SELECTING_TRUMP || state.phase == HokmPhase.BIDDING)
                                     Modifier.fillMaxWidth(.90f).fillMaxHeight(.76f)
                                 else Modifier.fillMaxSize().padding(horizontal = 70.dp, vertical = 67.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         when (state.phase) {
+                            HokmPhase.BIDDING -> {
+                                if (activeTurnSeat == mySeat) {
+                                    SpadesBidPicker { value ->
+                                        if (controller.currentHokmGame === state) {
+                                            HokmEngine.bid(state, mySeat, value)?.let { controller.updateHokmGameState(it) }
+                                        }
+                                    }
+                                } else {
+                                    Text("اعلام دست · ${activeSlot?.displayName.orEmpty()}", color = Color.White,
+                                        style = SegaTypography.BodyBold)
+                                }
+                            }
                             HokmPhase.SELECTING_TRUMP -> {
                                 if (state.hakemSeatIndex == mySeat) {
                                     ShahsaraTrumpSelectorCard(
@@ -1253,7 +1270,22 @@ fun HokmGameplayScreen(controller: SegaAppController) {
                     val rowsHeight = (cardWidth * 1.43f + 8.dp) * (if (compactHeight) 1 else 2) + 10.dp
                     Box(Modifier.fillMaxWidth().height(rowsHeight)) {
                         if (revealHands) {
-                            state.lastHandResult?.let { result ->
+                            if (state.spades != null) {
+                                val round = state.spades
+                                SegaSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
+                                    val heading = when {
+                                        finalHand -> if (state.gameResult?.winnerTeamIndex == myTeam) "بردید" else "باختید"
+                                        state.lastHandResult?.conceded == true -> "واگذاری دور"
+                                        else -> "نتیجهٔ دور"
+                                    }
+                                    Text(heading, style = SegaTypography.Title)
+                                    listOf(myTeam, oppTeam).forEach { team ->
+                                        val label = if (team == myTeam) "شما" else "حریف"
+                                        Text("$label  ·  ${round.delta[team]} امتیاز  ·  اضافه: ${round.bags[team]}",
+                                            style = SegaTypography.BodyBold)
+                                    }
+                                }
+                            } else state.lastHandResult?.let { result ->
                                 SegaSurfaceCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         val winner = if (result.winnerTeamIndex == myTeam) "تیم شما" else "تیم حریف"
@@ -1403,7 +1435,7 @@ fun HokmGameplayScreen(controller: SegaAppController) {
 
     if (showExitConfirmDialog && state.phase != HokmPhase.GAME_OVER) {
         SegaModalDialog(
-            title = "خروج از میز حکم",
+            title = if (state.spades != null) "خروج از میز اسپیدز" else "خروج از میز حکم",
             subtitle = "آیا مطمئن هستید که می‌خواهید میز بازی را ترک کنید؟",
             icon = Icons.AutoMirrored.Filled.ExitToApp,
             onDismiss = { showExitConfirmDialog = false }
@@ -1450,7 +1482,7 @@ private fun HokmScoreBoardHud(
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TeamScore("تیم شما", state.teamScore.getOrElse(myTeam) { 0 }, state.targetScore,
+        TeamScore(spadesLabel(state, myTeam, "تیم شما"), state.teamScore.getOrElse(myTeam) { 0 }, state.targetScore,
             state.teamTricksThisHand.getOrElse(myTeam) { 0 }, HokmCasinoColors.MyTeamBlue, Modifier.weight(1f))
         val trump = state.trumpSuit
         Box(Modifier.size(36.dp).semantics {
@@ -1459,7 +1491,7 @@ private fun HokmScoreBoardHud(
             if (trump != null) Text(trump.symbol, color = if (trump.isRed) SegaColors.RubyDanger else SegaColors.TextPrimary,
                 fontSize = 30.sp, lineHeight = 32.sp)
         }
-        TeamScore("تیم حریف", state.teamScore.getOrElse(oppTeam) { 0 }, state.targetScore,
+        TeamScore(spadesLabel(state, oppTeam, "تیم حریف"), state.teamScore.getOrElse(oppTeam) { 0 }, state.targetScore,
             state.teamTricksThisHand.getOrElse(oppTeam) { 0 }, HokmCasinoColors.OpponentRed, Modifier.weight(1f))
     }
 }
@@ -1484,7 +1516,8 @@ internal fun HokmTablePlayerBadge(
     bubbleText: String?,
     remainingCards: List<HokmCard>?,
     compact: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bid: Int? = null
 ) {
     val isYellowAway = !slot.isBot &&
         (!slot.isConnected || slot.botRoundsPlayed in 1 until HokmConstants.AUTO_RED_FLAG_TURN_THRESHOLD)
@@ -1526,6 +1559,9 @@ internal fun HokmTablePlayerBadge(
                             style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
                     }
                 }
+                if (bid != null && bid >= 0) Text("$bid", Modifier.align(Alignment.TopEnd)
+                    .background(Color(0xFF422F27), CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = Color(0xFFFFDA92), style = SegaTypography.Caption)
                 if (isHakem) Icon(crownIcon, "حاکم", Modifier.align(Alignment.TopEnd).size(17.dp)
                     .background(Color(0xFF422F27), CircleShape), tint = Color(0xFFFFDA92))
             }
@@ -1835,7 +1871,7 @@ internal fun HokmTableChatModal(
     }
 
     SegaModalDialog(
-        title = if (quickOnly) "پیام‌های سریع" else "گفتگوی سر میز حکم",
+        title = if (quickOnly) "پیام‌های سریع" else "گفتگوی سر میز ${controller.currentHokmRoom?.gameName ?: "حکم"}",
         subtitle = null,
         icon = talkIcon,
         onDismiss = onDismiss
@@ -1997,6 +2033,33 @@ internal fun TableChatBar(roomId: String?, messages: List<ChatMessage>, sendMess
                     })
                 SegaIconButton(Icons.AutoMirrored.Filled.Send, ::send, size = 40.dp,
                     enabled = draft.isNotBlank(), contentDescription = "ارسال پیام")
+            }
+        }
+    }
+}
+
+private fun spadesLabel(state: HokmGameState, team: Int, fallback: String): String {
+    val round = state.spades ?: return fallback
+    val contract = listOf(team, team + 2).sumOf { round.bids[it].coerceAtLeast(0) }
+    val name = fallback.removePrefix("تیم ")
+    return "$name ${state.teamTricksThisHand[team]}/$contract · +${round.bags[team]}"
+}
+
+@Composable
+private fun SpadesBidPicker(onBid: (Int) -> Unit) {
+    Column(Modifier.widthIn(max = 350.dp).clip(RoundedCornerShape(14.dp))
+        .background(SegaColors.SurfacePrimary).verticalScroll(rememberScrollState()).padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("چند دست می‌برید؟  ·  صفر یعنی نیل", style = SegaTypography.Caption)
+        (0..13).chunked(7).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                row.forEach { value ->
+                    Box(Modifier.weight(1f).padding(vertical = 2.dp).height(40.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(SegaColors.SurfaceElevated)
+                        .clickable { onBid(value) }, contentAlignment = Alignment.Center) {
+                        Text("$value", style = SegaTypography.BodyBold, color = SegaColors.TextPrimary)
+                    }
+                }
             }
         }
     }
