@@ -1501,16 +1501,7 @@ internal fun HokmTablePlayerBadge(
             .clickable(onClickLabel = "مشاهدهٔ تصویر ${slot.displayName.orEmpty()}", onClick = onProfileClick),
             contentAlignment = Alignment.Center) {
             Box(Modifier.size(size + 6.dp), contentAlignment = Alignment.Center) {
-                HokmTurnAwareAvatar(slot.displayName ?: "بازیکن", slot.avatarColor, slot.photoUrl.orEmpty(),
-                    size, isCurrentTurn || isYellowAway || isAutoRedFlag, accent)
-                if (isCurrentTurn) {
-                    Canvas(Modifier.size(size + 6.dp).semantics { contentDescription = "نوبت بازی" }) {
-                        drawCircle(Color(0xFF443A30), style = Stroke(3.dp.toPx()))
-                        drawArc(if (turnProgress > .2f) Color(0xFFFFCF82) else Color(0xFFEF8978),
-                            -90f, turnProgress.coerceIn(0f,1f) * 360f, false,
-                            style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
-                    }
-                }
+                TablePlayerAvatar(slot, size, accent, isCurrentTurn, isYellowAway || isAutoRedFlag) { turnProgress }
                 if (bid != null && bid >= 0) Text("$bid", Modifier.align(Alignment.TopEnd)
                     .background(Color(0xFF422F27), CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
                     color = Color(0xFFFFDA92), style = SegaTypography.Caption)
@@ -1563,6 +1554,23 @@ private fun SeatFlag(red: Boolean, modifier: Modifier) {
                 transformOrigin = TransformOrigin(.25f, .90f)
                 rotationZ = tilt.value
             }, tint = if (red) Color(0xFFFF676D) else Color.White)
+    }
+}
+
+@Composable
+internal fun TablePlayerAvatar(
+    slot: HokmPlayerSlot, size: Dp, accent: Color, active: Boolean,
+    keepColor: Boolean = false, progress: () -> Float
+) {
+    HokmTurnAwareAvatar(slot.displayName ?: "بازیکن", slot.avatarColor, slot.photoUrl.orEmpty(),
+        size, active || keepColor, accent)
+    if (active) {
+        Canvas(Modifier.size(size + 6.dp).semantics { contentDescription = "نوبت بازی" }) {
+            val left = progress().coerceIn(0f, 1f)
+            drawCircle(Color(0xFF443A30), style = Stroke(3.dp.toPx()))
+            drawArc(if (left > .2f) Color(0xFFFFCF82) else Color(0xFFEF8978),
+                -90f, left * 360f, false, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+        }
     }
 }
 

@@ -79,6 +79,35 @@ class ConsoleUiTest {
         ui.onNodeWithText("میزهای آنلاین حکم").assertDoesNotExist()
     }
 
+    @Test fun menchSurvivesRollsAndAnOrdinaryMoveWithNullCapture() {
+        val c = ui.runOnUiThread {
+            controller().apply {
+                currentHokmRoom = HokmRoomInfo("HK1", "منچ", "local", mench = true,
+                    seats = List(4) { HokmPlayerSlot(it, userId = "p$it", displayName = "P$it") })
+            }
+        }
+        fun update(version: Int, die: Int, step: Int) {
+            val packet = org.json.JSONObject("""
+                {"roomId":"HK1","remaining":10000,"state":{
+                  "version":$version,"winner":-1,"turn":0,"die":$die,"moves":[],
+                  "pieces":[[$step,-1,-1,-1],[-1,-1,-1,-1],[-1,-1,-1,-1],[-1,-1,-1,-1]],
+                  "last":{"seat":0,"die":6,"piece":0,"hit":null}}}
+            """)
+            ui.runOnIdle { c.receiveMenchState(packet) }
+        }
+        ui.setContent { MenchScreen(c) }
+        update(1, 2, -1)
+        ui.onNodeWithContentDescription("تاس 2").assertIsDisplayed()
+        update(3, 6, -1)
+        ui.onNodeWithContentDescription("تاس 6").assertIsDisplayed()
+        update(4, 0, 0)
+        ui.onNodeWithContentDescription("ریختن تاس").assertIsDisplayed()
+        ui.onNodeWithContentDescription("نوبت بازی", useUnmergedTree = true).assertIsDisplayed()
+        listOf("شما", "P1", "P2", "P3").forEach {
+            ui.onNodeWithText(it, useUnmergedTree = true).assertIsDisplayed()
+        }
+    }
+
     @Test fun menchOpensItsOwnLobbyWithFriendsAndChat() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent {

@@ -145,6 +145,15 @@ class SegaAppController(context: Context) {
     var menchDeadline by mutableStateOf(0L)
         private set
 
+    internal fun receiveMenchState(obj: JSONObject) {
+        val room = currentHokmRoom ?: return
+        if (!room.mench || room.id != obj.optString("roomId")) return
+        val state = obj.optJSONObject("state") ?: return
+        menchDeadline = android.os.SystemClock.elapsedRealtime() + obj.optLong("remaining")
+        menchState = state
+        currentScreen = AppScreen.HOKM_GAME
+    }
+
     fun menchAction(state: JSONObject, piece: Int? = null) {
         val room = currentHokmRoom ?: return
         if (!room.mench || !canPlayHokm || state !== menchState) return
@@ -979,13 +988,7 @@ class SegaAppController(context: Context) {
             "nard_shared_state" -> if (currentRoom?.isNard == true && currentRoom?.id==obj.optString("roomId")) {
                 obj.optJSONObject("packet")?.let { onNardPacket?.invoke(it) }
             }
-            "mench_state" -> {
-                val room = currentHokmRoom ?: return
-                if (!room.mench || room.id != obj.optString("roomId")) return
-                menchDeadline = android.os.SystemClock.elapsedRealtime() + obj.optLong("remaining")
-                menchState = obj.optJSONObject("state") ?: return
-                currentScreen = AppScreen.HOKM_GAME
-            }
+            "mench_state" -> receiveMenchState(obj)
             "shelem_state" -> {
                 val r = parseHokmRoom(obj.optJSONObject("room") ?: return)
                 if (r.id != currentHokmRoom?.id) return

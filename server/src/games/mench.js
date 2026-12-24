@@ -48,7 +48,8 @@ function advance(g, piece, auto = false) {
     const hit = victim(g, to);
     if (hit) g.pieces[hit.seat][hit.piece] = -1;
     row[piece] = to;
-    Object.assign(g.last, { piece, hit, auto: auto || g.auto });
+    Object.assign(g.last, { piece, auto: auto || g.auto });
+    if (hit) g.last.hit = hit;
     if (row.every(p => p >= 40)) g.winner = g.turn;
     g.attempts = 0;
   } else {

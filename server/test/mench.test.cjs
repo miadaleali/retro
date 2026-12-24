@@ -15,6 +15,7 @@ test('three attempts from base, six enters and grants another roll, no stacking'
   assert.equal(Mench.roll(g, 1), false);
   assert.equal(Mench.advance(g, 7), false);
   Mench.advance(g, 2);
+  assert.equal(Object.hasOwn(g.last, "hit"), false);
   assert.equal(g.turn, 0);
   assert.equal(g.pieces[0][2], 0);
   Mench.roll(g, 6);
@@ -28,6 +29,7 @@ test('automatic move chooses a capture across the wrap and leaves private lanes 
   Mench.roll(g, 3);
   Mench.automatic(g);
   assert.equal(g.pieces[3][0], 11);
+  assert.deepEqual(g.last.hit, { seat: 0, piece: 0 });
   assert.deepEqual(g.pieces[0], [-1,41,-1,-1]);
   assert.equal(g.turn, 0);
 });

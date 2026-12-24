@@ -6,7 +6,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.core.Animatable
+import kotlinx.coroutines.delay
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -21,7 +27,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import kotlinx.coroutines.delay
 
 internal val menchColors = listOf(Color(0xFFFF565D), Color(0xFF31D698), Color(0xFFFFC544), Color(0xFF519FFF))
 internal val menchNames = listOf("قرمز", "سبز", "زرد", "آبی")
@@ -67,13 +72,28 @@ internal fun MenchScreen(controller: SegaAppController) {
         if (me == turn) List(indices.length()) { indices.getInt(it) } else emptyList()
     }
     val deadline = controller.menchDeadline
-    var seconds by remember(deadline) { mutableIntStateOf(0) }
-    LaunchedEffect(deadline) {
-        do {
-            seconds = ((deadline - SystemClock.elapsedRealtime() + 999) / 1000).toInt().coerceAtLeast(0)
-            delay(200)
-        } while (seconds > 0)
+    val duration = when {
+        winner >= 0 -> 10000L
+        room.seats[turn].isEmpty || game.optBoolean("auto") ||
+            (die > 0 && game.getJSONArray("moves").length() == 0) -> 900L
+        die > 0 -> 10000L
+        else -> 15000L
     }
+    fun timeLeft() = (deadline - SystemClock.elapsedRealtime()).coerceIn(0L, duration)
+    val clock = remember(deadline, duration) { mutableLongStateOf(timeLeft()) }
+    LaunchedEffect(clock) {
+        while (clock.longValue > 0) {
+            delay(40)
+            clock.longValue = timeLeft()
+        }
+    }
+    val seconds by remember(clock) { derivedStateOf { (clock.longValue + 999) / 1000 } }
+    val version = game.getInt("version")
+    val tumble = remember(version) { Animatable(if (die > 0) 1f else 0f) }
+    LaunchedEffect(version) {
+        if (die > 0) tumble.animateTo(0f, tween(490))
+    }
+    val rolling by remember(tumble) { derivedStateOf { tumble.value > 0f } }
     var panel by rememberSaveable(room.id) { mutableStateOf("") }
     BackHandler { panel = if (panel.isEmpty()) "leave" else "" }
     fun name(i: Int) = when {
@@ -81,7 +101,7 @@ internal fun MenchScreen(controller: SegaAppController) {
         room.seats[i].isEmpty -> "ربات"
         else -> room.seats[i].displayName.orEmpty()
     }
-    val playable = controller.canPlayHokm && me == turn && winner < 0 && seconds > 0
+    val playable = controller.canPlayHokm && me == turn && winner < 0 && seconds > 0 && !rolling
     val toolbar: @Composable () -> Unit = {
         TableToolbar("منچ") {
             if (!room.isFull) TableAction(Icons.Rounded.PersonAdd, "دعوت از دوستان", {
@@ -97,55 +117,66 @@ internal fun MenchScreen(controller: SegaAppController) {
     }
     val controls: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            for (row in 0..1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (seat in row * 2..row * 2 + 1) {
-                        val color = menchColors[seat]
-                        Row(Modifier.weight(1f).background(color.copy(alpha = if (seat == turn) .32f else .09f),
-                            SegaDimens.ShapeSm).padding(6.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(Modifier.size(12.dp).background(color, CircleShape))
-                            Text(name(seat), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = SegaTypography.BodyBold)
-                            Text("${pieces[seat].count { it >= 40 }}/۴", style = SegaTypography.Caption)
-                        }
-                    }
-                }
-            }
             Text(when {
                 winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)} (${menchNames[winner]})"
                 else -> "نوبت ${name(turn)} • ${menchNames[turn]} • $seconds ثانیه"
             }, style = SegaTypography.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (winner < 0) {
-                val face = last?.optInt("die") ?: 0
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MenchDie(face)
-                    SegaButton(when {
-                        die > 0 && game.getJSONArray("moves").length() == 0 -> "حرکتی نیست"
-                        turn != me -> "در انتظار ${menchNames[turn]}"
-                        die == 0 -> "تاس بریز"
-                        moves.size == 1 -> "حرکت مهره"
-                        else -> "مهرهٔ روشن را لمس کنید"
-                    }, { controller.menchAction(game, moves.singleOrNull()) }, Modifier.weight(1f),
-                        enabled = playable && (die == 0 || moves.size == 1))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center) {
+                    if (die == 0 && me == turn) {
+                        GlassDiceButton(playable) { controller.menchAction(game) }
+                        Text("تاس بریز", style = SegaTypography.BodyBold)
+                    } else {
+                        val face = if (die > 0) die else last?.optInt("die") ?: 0
+                        if (face in 1..6) MenchDie(face, version) { tumble.value }
+                        when {
+                            rolling -> Unit
+                            die > 0 && game.getJSONArray("moves").length() == 0 ->
+                                Text("حرکتی نیست", style = SegaTypography.Body)
+                            turn != me -> Text("در انتظار ${menchNames[turn]}", style = SegaTypography.Body)
+                            moves.size == 1 -> SegaButton("حرکت مهره", {
+                                controller.menchAction(game, moves.single())
+                            }, Modifier.weight(1f), enabled = playable)
+                            else -> Text("مهرهٔ روشن را لمس کنید", style = SegaTypography.BodyBold)
+                        }
+                    }
                 }
-                val note = when {
-                    last == null -> "با تاس ۶ یک مهره وارد بازی کنید."
-                    last.has("hit") -> "مهرهٔ ${menchNames[last.getJSONObject("hit").getInt("seat")]} به پایگاه برگشت."
-                    last.optBoolean("pass") -> "حرکت مجاز نبود."
-                    last.optBoolean("auto") -> "بازی خودکار"
-                    else -> ""
-                }
-                Text(if (last == null) note else "${menchNames[last.getInt("seat")]} • تاس $face  $note",
-                    style = SegaTypography.Caption)
             } else Text("بازگشت به میز تا $seconds ثانیه", style = SegaTypography.Body)
         }
     }
     val board: @Composable () -> Unit = {
-        MenchBoard(pieces, turn, if (playable) moves else emptyList(), last) { controller.menchAction(game, it) }
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            BoxWithConstraints(Modifier.aspectRatio(1f)) {
+                val cell = maxWidth / 11.6f
+                MenchBoard(pieces, turn, if (playable) moves else emptyList(), last) { controller.menchAction(game, it) }
+                for (seat in 0..3) {
+                    val slot = room.seats[seat]
+                    val right = seat == 1 || seat == 2
+                    val bottom = seat >= 2
+                    val label = name(seat)
+                    val color = menchColors[seat]
+                    Row(Modifier.absoluteOffset(x = cell * if (right) 7.45f else .45f,
+                        y = cell * if (bottom) 9.65f else .35f)
+                        .size(cell * 3.7f, cell * 1.6f)
+                        .clickable(enabled = slot.isOccupied) { slot.userId?.let(controller::openUserProfile) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                        Box(Modifier.size(cell * 1.55f), contentAlignment = Alignment.Center) {
+                            TablePlayerAvatar(slot.copy(displayName = label), (cell * 1.55f - 9.dp).coerceAtLeast(1.dp),
+                                color, seat == turn && winner < 0, keepColor = true) { clock.longValue.toFloat() / duration }
+                        }
+                        Column(Modifier.width(cell * 1.95f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(label, color = Color.White, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontSize = (cell.value * .37f).coerceIn(9f, 14f).sp)
+                            Text("${pieces[seat].count { it >= 40 }}/۴", color = color, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
     }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(SegaColors.CanvasGradient).padding(6.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(SegaColors.CanvasGradient).nardRoomLight().padding(6.dp)) {
             if (maxWidth > maxHeight) {
                 val panelWidth = (maxWidth * .45f).coerceIn(260.dp, 390.dp)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,15 +219,10 @@ internal fun MenchScreen(controller: SegaAppController) {
 }
 
 @Composable
-private fun MenchDie(value: Int) {
-    Canvas(Modifier.size(44.dp).background(Color(0xFFFFF3DB), SegaDimens.ShapeMd)) {
-        fun pip(x: Int, y: Int) {
-            drawCircle(Color(0xFF18283C), size.width * .075f, center + Offset(x * size.width, y * size.width) * .25f)
-        }
-        if (value % 2 == 1) pip(0, 0)
-        if (value >= 2) { pip(-1, -1); pip(1, 1) }
-        if (value >= 4) { pip(1, -1); pip(-1, 1) }
-        if (value == 6) { pip(1, 0); pip(-1, 0) }
-        if (value == 0) drawCircle(Color(0xFFB09872), size.width * .1f)
+private fun MenchDie(value: Int, version: Int, tumble: () -> Float) {
+    Canvas(Modifier.size(100.dp, 68.dp).semantics { contentDescription = "تاس $value" }) {
+        val direction = if (version % 4 == 1) 1f else -1f
+        val cast = Cast(center + Offset(-direction * 10f, 4f), direction * 38f, 18f, direction * 380f, direction * 9f)
+        scale(size.height / 86f, pivot = center) { drawRollingDie(value, tumble(), cast) }
     }
 }

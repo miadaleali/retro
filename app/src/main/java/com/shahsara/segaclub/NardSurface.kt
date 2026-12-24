@@ -219,9 +219,7 @@ internal fun NardSurface(game: NardGame, selected: Int?, moves: List<NardMove>, 
                     val tumble = if(game.last == null) 1f-progress else 0f
                     game.dice.forEachIndexed { i,d ->
                         val cast=casts[i]
-                        val bounce=abs(sin(tumble*PI*2.35)).toFloat()*cast.height*tumble
-                        val p=cast.landing+Offset(tumble*cast.travel,-bounce)
-                        die(if(tumble>.14f) 1+(d+i+(tumble*16).toInt())%6 else d,p,cast.tilt+tumble*cast.spin)
+                        drawRollingDie(d, tumble, cast, i)
                     }
                     if(lifted!=null) checker(finger-Offset(0f,9f),game.turn,32f,true)
                 }
@@ -230,4 +228,11 @@ internal fun NardSurface(game: NardGame, selected: Int?, moves: List<NardMove>, 
     }
 }
 
-private data class Cast(val landing:Offset,val travel:Float,val height:Float,val spin:Float,val tilt:Float)
+internal data class Cast(val landing:Offset,val travel:Float,val height:Float,val spin:Float,val tilt:Float)
+
+internal fun DrawScope.drawRollingDie(value: Int, tumble: Float, cast: Cast, index: Int = 0) {
+    val bounce = abs(sin(tumble * PI * 2.35)).toFloat() * cast.height * tumble
+    val position = cast.landing + Offset(tumble * cast.travel, -bounce)
+    val face = if (tumble > .14f) 1 + (value + index + (tumble * 16).toInt()) % 6 else value
+    die(face, position, cast.tilt + tumble * cast.spin)
+}
