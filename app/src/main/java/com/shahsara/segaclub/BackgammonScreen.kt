@@ -81,7 +81,7 @@ internal fun BackgammonScreen(controller: SegaAppController) {
                         if (!wide) TableToolbar("تخته‌نرد") { actions() }
                         Box(Modifier.weight(1f)) {
                             key(room?.id, controller.nardMode) {
-                                BackgammonTable(controller, room, wide, actions)
+                                BackgammonTable(controller, room, wide, actions) { panel = "chat" }
                             }
                         }
                         if (!wide && room?.chatEnabled == true)

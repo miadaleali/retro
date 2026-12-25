@@ -194,7 +194,7 @@ class ConsoleUiTest {
             c.hokmTableChat.add(ChatMessage("1","peer","کیان",text="آفرین",controller=1))
             c.showHokmSeatBubble(1,"آفرین")
         }
-        ui.onNodeWithText("کیان  •  آفرین").assertIsDisplayed()
+        ui.onNodeWithText("کیان  •  آفرین").assertIsDisplayed().assertHasClickAction()
         ui.runOnIdle {
             val end = org.json.JSONObject(c.doozState.toString()).put("winner",0).put("version",1)
                 .put("turn",1).put("actions",org.json.JSONArray())

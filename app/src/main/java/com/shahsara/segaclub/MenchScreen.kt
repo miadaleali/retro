@@ -119,12 +119,14 @@ internal fun MenchScreen(controller: SegaAppController) {
         if (winner >= 0) controller.matchResult = MatchResult("منچ", winner == me,
             "${name(winner)} هر چهار مهرهٔ ${menchNames[winner]} را به خانه رساند")
     }
+    val status: @Composable () -> Unit = {
+        TableStatus(controller, when {
+            winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)} (${menchNames[winner]})"
+            else -> "نوبت ${name(turn)} • ${menchNames[turn]} • $seconds ثانیه"
+        }, openChat = { panel = "chat" })
+    }
     val controls: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            TableStatus(controller, when {
-                winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)} (${menchNames[winner]})"
-                else -> "نوبت ${name(turn)} • ${menchNames[turn]} • $seconds ثانیه"
-            })
             if (winner < 0) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center) {
@@ -185,16 +187,13 @@ internal fun MenchScreen(controller: SegaAppController) {
                 val panelWidth = (maxWidth * .45f).coerceIn(260.dp, 390.dp)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { board() }
-                    Column(Modifier.width(panelWidth).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        toolbar()
-                        controls()
-                    }
+                    TableSidePanel(panelWidth, toolbar, status, controls)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     toolbar()
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { board() }
+                    status()
                     controls()
                     if (room.chatEnabled) HokmGameChatBar(controller)
                 }

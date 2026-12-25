@@ -112,12 +112,12 @@ internal fun DuelTable(controller: SegaAppController, room: HokmRoomInfo, state:
                 "شما ${score.getInt(me)}  ·  حریف ${score.getInt(1-me)}")
         }
     }
+    var panel by rememberSaveable(room.id) { mutableStateOf("") }
     val status: @Composable () -> Unit = {
         val label = if (room.domino) "دور ${state.getInt("round")}  ·  بانک ${state.getInt("bankCount")} مهره"
             else "دور ${state.getInt("round")}  ·  پخش ${state.getInt("deal")} از ۶  ·  حریف ${state.getInt("opponentCount")} کارت"
-        TableStatus(controller, label)
+        TableStatus(controller, label, openChat = { panel = "chat" })
     }
-    var panel by rememberSaveable(room.id) { mutableStateOf("") }
     BackHandler { panel = if (panel.isBlank()) "leave" else "" }
     fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
     fun number(field: String, i: Int) = state.getJSONArray(field).getInt(i)
@@ -169,9 +169,7 @@ internal fun DuelTable(controller: SegaAppController, room: HokmRoomInfo, state:
                 val rail = (maxWidth * .38f).coerceIn(236.dp, 328.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     felt(Modifier.weight(1f).fillMaxHeight())
-                    Column(Modifier.width(rail).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        toolbar()
-                        status()
+                    TableSidePanel(rail, toolbar, status) {
                         profiles()
                         action()
                     }

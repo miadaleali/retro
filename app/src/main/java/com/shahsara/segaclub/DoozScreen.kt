@@ -163,7 +163,7 @@ internal fun DoozScreen(controller: SegaAppController,
             selected >= 0 -> "مقصد روشن را انتخاب کنید"
             board.count { it == me } == 3 -> "پرش آزاد • یک مهره انتخاب کنید"
             else -> "یکی از مهره‌های خود را انتخاب کنید"
-        })
+        }, openChat = { panel = "chat" })
     }
     val surface: @Composable () -> Unit = {
         if (checkers) CheckersBoard(board, me, selected, origins, targets, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
@@ -175,11 +175,7 @@ internal fun DoozScreen(controller: SegaAppController,
                 val rail = (maxWidth * .4f).coerceIn(245.dp, 355.dp)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { surface() }
-                    Column(Modifier.width(rail).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        toolbar()
-                        status()
-                        players()
-                    }
+                    TableSidePanel(rail, toolbar, status, players)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -21,7 +21,7 @@ import org.json.JSONObject
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wide: Boolean,
-                             actions: @Composable () -> Unit) {
+                             actions: @Composable () -> Unit, openChat: () -> Unit) {
     val context = LocalContext.current
     val pool = remember {
         SoundPool.Builder().setMaxStreams(3).setAudioAttributes(AudioAttributes.Builder()
@@ -215,8 +215,7 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
     }
     val bear = moves.firstOrNull { it.from == selected && it.to == 25 }
     val hud: @Composable () -> Unit = {
-        if (wide && room != null) TableStatus(controller, status, nard = true)
-        else Text(status, style = SegaTypography.BodyBold, maxLines = 2)
+        if (!wide || room == null) Text(status, style = SegaTypography.BodyBold, maxLines = 2)
         Text("سفید ${game.score[0]} · مشکی ${game.score[1]}  /  ${game.target}", style = SegaTypography.BodyBold)
         Text(when {
             game.crawford && game.target > 1 -> "کرافورد · بدون دوبل"
@@ -254,12 +253,10 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 3) { actions() }
+                if (room != null) TableStatus(controller, status, nard = true, openChat = openChat)
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     hud()
-                    if (room != null) controller.roomChat.lastOrNull()?.let {
-                        Text("${it.senderName} · ${it.text}", style = SegaTypography.Caption, maxLines = 2)
-                    }
                 }
             }
         }

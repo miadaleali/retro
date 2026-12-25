@@ -65,7 +65,7 @@ internal fun MatchResultDialog(controller: SegaAppController) {
 
 // Use the status area for incoming chat so pieces and touch targets stay clear.
 @Composable
-internal fun TableStatus(controller: SegaAppController, status: String, nard: Boolean = false) {
+internal fun TableStatus(controller: SegaAppController, status: String, nard: Boolean = false, openChat: () -> Unit) {
     val messages = if (nard) controller.roomChat else controller.hokmTableChat
     val seat = if (nard) controller.myController-1 else controller.myHokmSeat
     val latest = messages.lastOrNull { it.senderId != controller.currentUser?.id }
@@ -73,12 +73,28 @@ internal fun TableStatus(controller: SegaAppController, status: String, nard: Bo
         else latest?.controller
     val chat = latest?.takeIf { index != null && index != seat && controller.hokmSeatBubbles[index] == it.text }
     val tint = if (chat == null) Color(0xFFF4D398) else Color(0xFF7DE6CC)
-    Row(Modifier.fillMaxWidth().height(46.dp).background(Color(0xFF112638),SegaDimens.ShapeMd)
+    Row(Modifier.fillMaxWidth().height(46.dp)
+        .then(if (chat != null) Modifier.clickable(onClick = openChat) else Modifier)
+        .background(Color(0xFF112638),SegaDimens.ShapeMd)
         .border(1.dp,tint.copy(alpha=.45f),SegaDimens.ShapeMd).padding(horizontal=10.dp),
         verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Icon(if (chat == null) Icons.Rounded.Info else Icons.Rounded.Forum,null,tint=tint,modifier=Modifier.size(18.dp))
         Text(if (chat == null) status else "${chat.senderName}  •  ${chat.text}",
             Modifier.weight(1f).semantics { if (chat != null) liveRegion = LiveRegionMode.Polite },color=tint,
             style=SegaTypography.BodyBold, maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+// Keep the incoming message in view even when the controls need scrolling.
+@Composable
+internal fun TableSidePanel(width: Dp, toolbar: @Composable () -> Unit,
+                            status: @Composable () -> Unit, controls: @Composable () -> Unit) {
+    Column(Modifier.width(width).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        toolbar()
+        status()
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            controls()
+        }
     }
 }
