@@ -143,11 +143,12 @@ class ConsoleUiTest {
                 """))
             }
             ui.onNodeWithContentDescription("خانه $count، خالی").assertIsDisplayed()
+            ui.onNodeWithContentDescription("خانه 1، خالی").assertIsEnabled().assertHasClickAction()
             ui.onNodeWithTag("dooz-board").performTouchInput {
                 click(center * (if (mode == "classic") .12f else .19f))
             }
             ui.runOnIdle {
-                val msg = requireNotNull(sent)
+                val msg = requireNotNull(sent) { "No move in $mode, remaining=${c.doozDeadline - android.os.SystemClock.elapsedRealtime()}" }
                 assertTrue(msg.getString("type") == "dooz_action" && msg.getString("match") == mode &&
                     msg.getInt("from") == -1 && msg.getInt("to") == 0 && msg.getInt("version") == 0)
                 sent = null

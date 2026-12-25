@@ -84,10 +84,11 @@ internal fun DoozScreen(controller: SegaAppController,
     val origins = if (active) actions.map { it[0] }.filter { it >= 0 }.toSet() else emptySet()
     val targets = if (active) actions.filter { it[0] == selected }.map { it[1] }.toSet() else emptySet()
     fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
-    fun choose(i: Int) {
+    val choose: (Int) -> Unit = { i ->
         when {
             i in targets -> controller.playDooz(game, selected, i, send)
             i in origins -> selected = if (selected == i) -1 else i
+            else -> Unit
         }
     }
     BackHandler { when {
@@ -147,7 +148,7 @@ internal fun DoozScreen(controller: SegaAppController,
         }
     }
     val surface: @Composable () -> Unit = {
-        DoozBoard(nine, board, line, selected, origins, targets, capture, game.optJSONObject("last")?.optInt("to") ?: -1, ::choose)
+        DoozBoard(nine, board, line, selected, origins, targets, capture, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
     }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         BoxWithConstraints(Modifier.fillMaxSize().background(SegaColors.CanvasGradient).nardRoomLight().padding(6.dp)) {
