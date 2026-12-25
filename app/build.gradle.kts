@@ -26,8 +26,8 @@ android {
         applicationId = "com.shahsara.segaclub"
         minSdk = 24
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.2.1"
+        versionCode = 43
+        versionName = "1.3.0"
 
         if (pushConfig.isFile) {
             val config = JsonSlurper().parse(pushConfig) as Map<*, *>

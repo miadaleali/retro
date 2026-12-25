@@ -32,7 +32,7 @@ internal val menchColors = listOf(Color(0xFFFF565D), Color(0xFF31D698), Color(0x
 internal val menchNames = listOf("قرمز", "سبز", "زرد", "آبی")
 
 @Composable
-internal fun MenchLobby(controller: SegaAppController) {
+internal fun SocialTableLobby(controller: SegaAppController) {
     var chat by rememberSaveable { mutableStateOf(false) }
     HokmLobbyScreen(controller) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -98,9 +98,9 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
     var passwordSeat by remember { mutableIntStateOf(-1) }
     var roomPasswordInput by remember { mutableStateOf("") }
 
-    val gameName = if (nard) "تخته‌نرد" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (controller.pasurLobby) "یازده" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
     val rooms = if (nard) controller.activeRooms.filter { it.isNard }.map { it.tableInfo() }
-        else controller.hokmRooms.filter { it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
+        else controller.hokmRooms.filter { it.pasur == controller.pasurLobby && it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
     val myUserId = controller.currentUser?.id ?: ""
     val myOpenRoom = remember(rooms.toList(), myUserId) {
         if (myUserId.isBlank()) null
@@ -227,7 +227,7 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
                                     .padding(8.dp)
                             ) {
                                 ShahsaraAssetImage(
-                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
+                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.pasurLobby) "game_icons/11.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
                                     contentDescription = "$gameName",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit
@@ -365,9 +365,9 @@ internal fun HokmRoomRowCard(
             SegaButton(
                 text = when {
                     isMyActiveRoom -> "بازگشت به صندلی من"
-                    room.isFull -> if (room.nard) "تکمیل (۲/۲)" else "تکمیل (۴/۴)"
+                    room.isFull -> if (room.seats.size == 2) "تکمیل (۲/۲)" else "تکمیل (۴/۴)"
                     room.status == "playing" -> "نشستن جای ربات"
-                    else -> if (room.nard) "ورود (۱/۲)" else "ورود (${room.occupiedCount}/۴)"
+                    else -> if (room.seats.size == 2) "ورود (۱/۲)" else "ورود (${room.occupiedCount}/۴)"
                 },
                 onClick = { onJoinClick(-1) },
                 enabled = isMyActiveRoom || !room.isFull,
@@ -378,7 +378,7 @@ internal fun HokmRoomRowCard(
         }
 
         if (room.status == "playing") {
-            Text(if (room.nard || room.mench) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
+            Text(if (room.pasur || room.nard || room.mench) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
                 style = SegaTypography.BodyBold, color = SegaColors.TextPrimary)
         }
         Spacer(Modifier.height(8.dp))
@@ -443,10 +443,11 @@ fun CreateHokmRoomDialog(
     nard: Boolean = false,
     onDismiss: () -> Unit
 ) {
+    val pasur = !nard && controller.pasurLobby
     val mench = !nard && controller.menchLobby
     val shelem = !nard && controller.shelemLobby
     val spades = !nard && controller.spadesLobby
-    val gameName = if (nard) "تخته‌نرد" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (pasur) "یازده" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
     var jokers by remember { mutableStateOf(true) }
     var aerial by remember { mutableStateOf(false) }
     var threePass by remember { mutableStateOf(false) }
@@ -458,7 +459,7 @@ fun CreateHokmRoomDialog(
     var isPrivate by remember { mutableStateOf(controller.savedHokmIsPrivate) }
     var password by remember { mutableStateOf(controller.savedHokmPassword) }
     var chatEnabled by remember { mutableStateOf(controller.savedHokmChatEnabled) }
-    var voiceEnabled by remember { mutableStateOf(nard || mench || controller.savedHokmVoiceEnabled) }
+    var voiceEnabled by remember { mutableStateOf(nard || pasur || mench || controller.savedHokmVoiceEnabled) }
 
     SegaModalDialog(
         title = "ساخت میز جدید $gameName شاه‌سرا",
@@ -475,7 +476,9 @@ fun CreateHokmRoomDialog(
         )
 
         if (nard) NardTargetPicker(selectedHandCount) { selectedHandCount = it }
-        else if (mench) {
+        else if (pasur) {
+            Text("دونفره تا ۶۲ امتیاز · دوستتان را دعوت کنید یا با ربات شروع کنید.", style = SegaTypography.Body)
+        } else if (mench) {
             Text("۴ رنگ، هر رنگ ۴ مهره. ربات‌ها جای بازیکنان غایب بازی می‌کنند.", style = SegaTypography.Body)
         } else {
             if (shelem) {
@@ -582,7 +585,7 @@ fun CreateHokmRoomDialog(
                 iconTint = SegaColors.SegaBlueGlow
             )
             SegaSwitchRow(
-                title = if (mench) "گفتگوی صوتی بازیکنان" else "گفتگوی صوتی همزمان با یار و رقبا",
+                title = if (pasur || mench) "گفتگوی صوتی بازیکنان" else "گفتگوی صوتی همزمان با یار و رقبا",
                 checked = voiceEnabled,
                 onCheckedChange = { voiceEnabled = it },
                 icon = Icons.Default.Mic,
@@ -613,7 +616,7 @@ fun CreateHokmRoomDialog(
             )
             SegaButton(
                 text = "ساخت میز و ورود به اتاق",
-                enabled = (!nard && !mench) || (controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
+                enabled = (!nard && !pasur && !mench) || (controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
                 icon = Icons.Default.AddCircleOutline,
                 containerColor = SegaColors.SegaBlue,
                 contentColor = Color.White,
@@ -686,7 +689,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
                     style = SegaTypography.BodyBold, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
             HokmTable(Modifier.fillMaxWidth().weight(1f)) {
-                val positions = if (room.nard) listOf(Alignment.BottomCenter, Alignment.TopCenter) else listOf(Alignment.BottomCenter, Alignment.CenterEnd, Alignment.TopCenter, Alignment.CenterStart)
+                val positions = if (room.seats.size == 2) listOf(Alignment.BottomCenter, Alignment.TopCenter) else listOf(Alignment.BottomCenter, Alignment.CenterEnd, Alignment.TopCenter, Alignment.CenterStart)
                 positions.forEachIndexed { offset, position ->
                     val index = (mySeat + offset) % room.seats.size
                     val slot = room.seats.getOrElse(index) { HokmPlayerSlot(index) }
@@ -696,7 +699,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
                         isMe = index == mySeat,
                         bubbleText = controller.hokmSeatBubbles[index],
                         onClickEmpty = {
-                            if (room.nard) {
+                            if (room.nard || room.pasur) {
                                 controller.fetchFriends()
                                 showInviteFriendsModal = true
                             } else controller.switchHokmSeat(index)
@@ -793,7 +796,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
         val isSeatedMe = seated.userId == controller.currentUser?.id
         SegaModalDialog(
             title = seated.displayName ?: "بازیکن",
-            subtitle = if (room.mench) menchNames[seated.seatIndex] else if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
+            subtitle = if (room.pasur) room.gameName else if (room.mench) menchNames[seated.seatIndex] else if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
             icon = Icons.Default.Person,
             onDismiss = { clickedSeatedPlayer = null }
         ) {

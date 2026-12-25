@@ -220,9 +220,10 @@ class MainActivity : ComponentActivity() {
                         AppScreen.IN_GAME -> androidx.compose.runtime.key(appController.currentRoom?.id, appController.myController) {
                             SegaGameplayScreen(controller = appController)
                         }
-                        AppScreen.HOKM_LOBBY -> if (appController.menchLobby) MenchLobby(appController) else HokmLobbyScreen(controller = appController)
+                        AppScreen.HOKM_LOBBY -> if (appController.pasurLobby || appController.menchLobby) SocialTableLobby(appController) else HokmLobbyScreen(controller = appController)
                         AppScreen.HOKM_WAITING_ROOM -> HokmWaitingRoomScreen(controller = appController)
                         AppScreen.HOKM_GAME -> when {
+                            appController.currentHokmRoom?.pasur == true -> PasurScreen(appController)
                             appController.currentHokmRoom?.mench == true -> MenchScreen(appController)
                             appController.currentHokmRoom?.shelem != null -> ShelemTableScreen(appController)
                             else -> HokmGameplayScreen(controller = appController)
@@ -482,7 +483,7 @@ class MainActivity : ComponentActivity() {
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (screen == AppScreen.BACKGAMMON_GAME ||
-            (screen == AppScreen.HOKM_GAME && appController.currentHokmRoom?.mench == true)) {
+            (screen == AppScreen.HOKM_GAME && (appController.currentHokmRoom?.mench == true || appController.currentHokmRoom?.pasur == true))) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else if (screen == AppScreen.IN_GAME) {

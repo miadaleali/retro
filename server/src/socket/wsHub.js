@@ -1,6 +1,7 @@
 const NardRules = require('../games/backgammon');
 const { randomInt } = require('node:crypto');
 const BackgammonRooms = require('./backgammonRooms');
+const Pasur = require('../games/pasur');
 const Mench = require('../games/mench');
 const Shelem = require('../games/shelem');
 const WebSocket = require('ws');
@@ -131,6 +132,7 @@ class WsHub {
       let activeHokmRoomId = null;
       let activeHokmSeat = -1;
       for (const [rId, r] of this.hokmRooms) {
+        if (r.pasur && query.pasur !== '1') continue;
         if (r.mench && query.mench !== '1') continue;
         if (r.spades && query.spades !== '1') continue;
         if (r.shelemRules && query.shelem !== '1') continue;
@@ -151,6 +153,7 @@ class WsHub {
         separateVoice: query.voiceV === '1',
         appActive: query.appActive !== 'false',
         nardMatch: query.nard === '2',
+        supportsPasur: query.pasur === '1',
         supportsMench: query.mench === '1',
         supportsSpades: query.spades === '1',
         supportsShelem: query.shelem === '1',
@@ -175,6 +178,7 @@ class WsHub {
         rooms: this.getPublicRoomsList(query.nintendo === '1'),
         hokmRooms: this.getHokmRoomsList(),
         menchRooms: this.getHokmRoomsList(false, false, true),
+        pasurRooms: this.getHokmRoomsList(false, false, false, true),
         spadesRooms: this.getHokmRoomsList(false, true),
         shelemRooms: this.getHokmRoomsList(true),
         shelemTableVersion: 2,
@@ -187,6 +191,7 @@ class WsHub {
         activeHokmGameState: activeHokmRoomObj ? activeHokmRoomObj.gameState : null,
       });
 
+      if (activeHokmRoomObj?.pasurGame) this.sendPasur(ws, activeHokmRoomObj, activeHokmSeat);
       if (activeHokmRoomObj?.menchGame) this.send(ws, this.menchSnapshot(activeHokmRoomObj));
       if (activeHokmRoomObj?.shelem) this.sendShelem(ws, activeHokmRoomObj, activeHokmSeat);
       if (activeHokmRoomObj?.gameState) this.sendConcessionOffer(ws, activeHokmRoomObj, activeHokmSeat);
@@ -417,10 +422,10 @@ class WsHub {
     }
   }
 
-  getHokmRoomsList(shelem = false, spades = false, mench = false) {
+  getHokmRoomsList(shelem = false, spades = false, mench = false, pasur = false) {
     const list = [];
     for (const [, room] of this.hokmRooms) {
-      if (Boolean(room.mench) === mench && Boolean(room.spades) === spades && Boolean(room.shelemRules) === shelem) list.push(this.serializeHokmRoom(room));
+      if (Boolean(room.pasur) === pasur && Boolean(room.mench) === mench && Boolean(room.spades) === spades && Boolean(room.shelemRules) === shelem) list.push(this.serializeHokmRoom(room));
     }
     return list.sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -436,10 +441,11 @@ class WsHub {
       chatEnabled: room.chatEnabled !== false,
       voiceEnabled: room.voiceEnabled !== false,
       status: room.status || 'waiting',
+      pasur: room.pasur,
       mench: room.mench,
       spades: room.spades,
       shelemRules: room.shelemRules,
-      teamScore: room.shelem?.score || room.gameState?.teamScore || [0, 0],
+      teamScore: room.pasurGame?.score || room.shelem?.score || room.gameState?.teamScore || [0, 0],
       seats: room.seats,
       createdAt: room.createdAt,
     };
@@ -451,6 +457,7 @@ class WsHub {
       rooms: this.getPublicRoomsList(),
       hokmRooms: this.getHokmRoomsList(),
       menchRooms: this.getHokmRoomsList(false, false, true),
+      pasurRooms: this.getHokmRoomsList(false, false, false, true),
       spadesRooms: this.getHokmRoomsList(false, true),
       shelemRooms: this.getHokmRoomsList(true),
       onlineUsers: this.getOnlineUsersList(),
@@ -460,6 +467,37 @@ class WsHub {
     for (const [socket, client] of this.clients) {
       if (socket.readyState === WebSocket.OPEN) socket.send(client.supportsNintendo ? full : legacy);
     }
+  }
+
+  sendPasur(ws, room, seat) {
+    this.send(ws, { type:'pasur_state', roomId:room.id, state:Pasur.view(room.pasurGame, seat),
+      duration:room.pasurDuration, remaining:Math.max(0, room.pasurDeadline - Date.now()) });
+  }
+
+  publishPasur(room) {
+    clearTimeout(room.pasurTimer);
+    const g = room.pasurGame;
+    const delay = g.winner >= 0 ? 10000 : g.result ? 5500 : room.seats[g.turn].userId ? 15000 : 1600;
+    room.pasurDuration = delay;
+    room.pasurDeadline = Date.now() + delay;
+    for (const [ws, client] of this.clients) {
+      if (client.currentHokmRoomId !== room.id) continue;
+      const seat = room.seats.findIndex(s => s.userId === client.user.id);
+      if (seat >= 0) this.sendPasur(ws, room, seat);
+    }
+    const timer = setTimeout(() => {
+      if (room.pasurTimer !== timer || this.hokmRooms.get(room.id) !== room || room.pasurGame !== g) return;
+      if (g.winner >= 0) {
+        room.pasurGame = null;
+        room.status = 'waiting';
+        this.broadcastHokmRoom(room.id, { type:'hokm_room_updated', room:this.serializeHokmRoom(room) });
+        this.broadcastLobbyState();
+        return;
+      }
+      Pasur.automatic(g);
+      this.publishPasur(room);
+    }, delay);
+    room.pasurTimer = timer;
   }
 
   menchSnapshot(room) {
@@ -923,6 +961,8 @@ class WsHub {
 
       // ─── SHAHSARA 4-PLAYER HOKM MULTIPLAYER ROOMS ───────────────────────────
       case 'create_hokm_room': {
+        const pasur = msg.gameType === 'pasur';
+        if (pasur && !client.supportsPasur) return;
         const mench = msg.gameType === 'mench';
         if (mench && !client.supportsMench) return;
         const spades = msg.gameType === 'spades';
@@ -935,12 +975,12 @@ class WsHub {
         this.leaveCurrentHokmRoom(ws);
         const roomId = 'HK' + Math.random().toString(36).substring(2, 6).toUpperCase();
         const password = (msg.password || '').trim();
-        const targetScore = spades ? ([250, 500, 750].includes(msg.targetScore) ? msg.targetScore : 500)
+        const targetScore = pasur ? 62 : spades ? ([250, 500, 750].includes(msg.targetScore) ? msg.targetScore : 500)
           : shelemRules?.targetScore || ([1, 3, 5, 7].includes(msg.targetScore) ? msg.targetScore : 7);
         const minLevel = Math.max(0, Math.min(500, parseInt(msg.minLevel, 10) || 0));
-        const roomName = (msg.roomName || `میز ${mench ? 'منچ' : spades ? 'اسپیدز' : 'حکم'} ${user.displayName}`).trim().slice(0, 40);
+        const roomName = (msg.roomName || `میز ${pasur ? 'یازده' : mench ? 'منچ' : spades ? 'اسپیدز' : 'حکم'} ${user.displayName}`).trim().slice(0, 40);
 
-        const seats = [0, 1, 2, 3].map(idx => ({
+        const seats = (pasur ? [0, 1] : [0, 1, 2, 3]).map(idx => ({
           seatIndex: idx,
           userId: idx === 0 ? user.id : '',
           displayName: idx === 0 ? user.displayName : '',
@@ -965,6 +1005,7 @@ class WsHub {
           status: 'waiting',
           seats,
           lastJoinOrder: 0,
+          pasur,
           mench,
           spades,
           shelemRules,
@@ -992,6 +1033,9 @@ class WsHub {
           this.send(ws, { type: 'error', message: 'این میز بسته شده است' });
           return;
         }
+        if (room.pasur && !client.supportsPasur) {
+          return this.send(ws, { type:'error', message:'برای یازده نسخهٔ جدید باشگاه را نصب کنید.' });
+        }
         if (room.mench && !client.supportsMench) {
           return this.send(ws, { type: 'error', message: 'برای منچ نسخهٔ جدید باشگاه را نصب کنید.' });
         }
@@ -1002,7 +1046,7 @@ class WsHub {
           return this.send(ws, { type: 'error', message: 'برای بازی شلم نسخهٔ جدید باشگاه را نصب کنید.' });
         }
         if (room.password && room.password !== (msg.password || '').trim() && !room.seats.some(s => s.userId === user.id)) {
-          this.send(ws, { type: 'error', message: `رمز میز خصوصی ${room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} نادرست است 🔒` });
+          this.send(ws, { type: 'error', message: `رمز میز خصوصی ${room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} نادرست است 🔒` });
           return;
         }
 
@@ -1017,13 +1061,14 @@ class WsHub {
             mySeat: existingSeat.seatIndex,
             gameState: room.gameState,
           });
+          if (room.pasurGame) this.sendPasur(ws, room, existingSeat.seatIndex);
           if (room.menchGame) this.send(ws, this.menchSnapshot(room));
           if (room.shelem) this.sendShelem(ws, room, existingSeat.seatIndex);
           if (room.gameState) this.sendConcessionOffer(ws, room, existingSeat.seatIndex);
           return;
         }
 
-        if (room.menchGame?.winner >= 0 || room.gameState?.phase === 'GAME_OVER' || room.shelem?.result?.over || room.shelem?.phase === 'ended') {
+        if (room.pasurGame?.winner >= 0 || room.menchGame?.winner >= 0 || room.gameState?.phase === 'GAME_OVER' || room.shelem?.result?.over || room.shelem?.phase === 'ended') {
           this.send(ws, { type: 'error', message: 'بازی تمام شده است. چند لحظه دیگر وارد میز شوید.' });
           return;
         }
@@ -1064,6 +1109,10 @@ class WsHub {
           room: this.serializeHokmRoom(room),
           notice: `${user.displayName} روی صندلی ${emptySeat.seatIndex + 1} نشست.`,
         }, ws);
+        if (room.pasurGame) {
+          if (!room.pasurGame.result && room.pasurGame.turn === emptySeat.seatIndex) this.publishPasur(room);
+          else this.sendPasur(ws, room, emptySeat.seatIndex);
+        }
         if (room.menchGame) this.broadcastHokmRoom(roomId, this.menchSnapshot(room));
         if (room.shelem) this.publishShelem(room);
         if (room.gameState) {
@@ -1079,7 +1128,7 @@ class WsHub {
         const room = this.hokmRooms.get(roomId);
         if (!room || room.status === 'playing') return;
         const targetIdx = parseInt(msg.targetSeat, 10);
-        if (isNaN(targetIdx) || targetIdx < 0 || targetIdx > 3) return;
+        if (isNaN(targetIdx) || targetIdx < 0 || targetIdx >= room.seats.length) return;
         const currentSeat = room.seats.find(s => s.userId === user.id);
         const targetSeat = room.seats[targetIdx];
         if (!currentSeat || !targetSeat || targetSeat.userId) return;
@@ -1136,10 +1185,10 @@ class WsHub {
           senderUsername: user.username,
           senderPhotoUrl: user.photoUrl || '',
           avatarColor: user.avatarColor,
-          text: room.mench ? `🎲 منتظر شما در میز منچ (کد: ${room.id}) هستم!` : `🃏 منتظر یار و حریف در میز «${room.spades ? "اسپیدز" : room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
+          text: room.pasur ? `منتظر حریف در میز یازده (کد: ${room.id}) هستم!` : room.mench ? `🎲 منتظر شما در میز منچ (کد: ${room.id}) هستم!` : `🃏 منتظر یار و حریف در میز «${room.spades ? "اسپیدز" : room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
           roomInvite: {
             roomId: room.id,
-            gameTitle: room.mench ? 'منچ' : room.spades ? `اسپیدز ${room.targetScore} امتیازی` : room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
+            gameTitle: room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? `اسپیدز ${room.targetScore} امتیازی` : room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
             isPrivate: !!room.password,
           },
           timestamp: Date.now(),
@@ -1147,7 +1196,7 @@ class WsHub {
         this.publicMessages.push(chatItem);
         if (this.publicMessages.length > 60) this.publicMessages.shift();
         this.broadcastAll({ type: 'public_chat_message', message: chatItem });
-        this.send(ws, { type: 'toast', message: `میز ${room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} در چت عمومی باشگاه به اشتراک گذاشته شد 📢` });
+        this.send(ws, { type: 'toast', message: `میز ${room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} در چت عمومی باشگاه به اشتراک گذاشته شد 📢` });
         break;
       }
 
@@ -1168,6 +1217,14 @@ class WsHub {
         this.publishShelem(room);
         break;
       }
+      case 'pasur_action': {
+        const room = this.hokmRooms.get(client.currentHokmRoomId);
+        const g = room?.pasurGame;
+        if (!g || room.id !== msg.roomId || g.match !== msg.match || g.version !== msg.version ||
+            room.seats[g.turn].userId !== user.id || Date.now() >= room.pasurDeadline) return;
+        if (Pasur.play(g, msg.card, msg.take)) this.publishPasur(room);
+        break;
+      }
       case 'mench_action': {
         const room = this.hokmRooms.get(client.currentHokmRoomId);
         const g = room?.menchGame;
@@ -1183,6 +1240,15 @@ class WsHub {
         const room = this.hokmRooms.get(roomId);
         const game = msg.gameState;
         if (!room || room.hostId !== user.id || room.status !== 'waiting') return;
+        if (room.pasur) {
+          if (room.seats.some(s => s.userId && !s.isReady)) return;
+          room.status = 'playing';
+          room.pasurGame = Pasur.start(room.seats.findIndex(s => s.userId === user.id));
+          this.broadcastHokmRoom(room.id, { type:'hokm_room_updated', room:this.serializeHokmRoom(room) });
+          this.publishPasur(room);
+          this.broadcastLobbyState();
+          return;
+        }
         if (room.mench) {
           if (room.seats.some(s => s.userId && !s.isReady)) return;
           room.status = 'playing';
@@ -1366,7 +1432,7 @@ class WsHub {
           room: this.serializeHokmRoom(room),
           password: room.password || '',
         });
-        this.send(ws, { type: 'toast', message: `دعوت‌نامه میز ${room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} برای دوست شما ارسال شد 📨` });
+        this.send(ws, { type: 'toast', message: `دعوت‌نامه میز ${room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} برای دوست شما ارسال شد 📨` });
         break;
       }
 
@@ -1572,19 +1638,19 @@ class WsHub {
   expireCardSeat(room, userId) {
     const seat = room.seats.find(s => s.userId === userId);
     if (!seat || this.hokmRooms.get(room.id) !== room) return;
-    this.removeHokmSeat(room, userId, null, !room.mench && !seat.isConnected && room.status === 'playing');
+    this.removeHokmSeat(room, userId, null, !room.pasur && !room.mench && !seat.isConnected && room.status === 'playing');
   }
 
   removeHokmSeat(room, userId, leavingSocket = null, endMatch = false) {
     const seat = room.seats.find(s => s.userId === userId);
     if (!seat) return;
     const name = seat.displayName;
-    const playing = room.status === 'playing' && !(room.menchGame?.winner >= 0) && room.gameState?.phase !== 'GAME_OVER' && !room.shelem?.result?.over && room.shelem?.phase !== 'ended';
+    const playing = room.status === 'playing' && !(room.pasurGame?.winner >= 0) && !(room.menchGame?.winner >= 0) && room.gameState?.phase !== 'GAME_OVER' && !room.shelem?.result?.over && room.shelem?.phase !== 'ended';
     clearTimeout(room.absences?.get(userId)?.timer);
     room.absences?.delete(userId);
     Object.assign(seat, { userId: '', displayName: '', photoUrl: '', isBot: false,
       isReady: false, isConnected: false, botRoundsPlayed: 0, level: 1 });
-    if (playing && !room.mench) this.recordTableDeparture(userId);
+    if (playing && !room.pasur && !room.mench) this.recordTableDeparture(userId);
     for (const [ws, info] of this.clients) {
       if (info.currentHokmRoomId !== room.id || info.user.id !== userId) continue;
       info.currentHokmRoomId = null;
@@ -1606,10 +1672,12 @@ class WsHub {
     if (!next) {
       clearTimeout(room.turnGuard?.timer);
       clearTimeout(room.shelemTimer);
+      clearTimeout(room.pasurTimer);
       clearTimeout(room.menchTimer);
       this.hokmRooms.delete(room.id);
     } else {
       if (room.hostId === userId) room.hostId = next.userId;
+      if (playing && room.pasurGame?.turn === seat.seatIndex && !room.pasurGame.result) this.publishPasur(room);
       if (playing && room.menchGame?.turn === seat.seatIndex) this.publishMench(room);
       if (playing && room.gameState) this.replaceGameSeat(room, seat);
       if (room.shelem) this.resetShelemSeat(room, seat.seatIndex);

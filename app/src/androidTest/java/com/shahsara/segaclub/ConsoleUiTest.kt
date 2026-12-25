@@ -108,10 +108,37 @@ class ConsoleUiTest {
         }
     }
 
+    @Test fun pasurOpensTwoSeatLobbyAndShowsOnlyMyCards() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent {
+            when {
+                c.currentScreen == AppScreen.HOKM_GAME -> PasurScreen(c)
+                c.pasurLobby -> SocialTableLobby(c)
+                else -> ArcadeLibrary(c)
+            }
+        }
+        ui.onNodeWithText("یازده").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین یازده").assertIsDisplayed()
+        ui.runOnIdle {
+            c.currentHokmRoom = HokmRoomInfo("HK1", "یازده", "local", pasur = true,
+                seats = listOf(HokmPlayerSlot(0, userId = "local"), HokmPlayerSlot(1, userId = "p", displayName = "حریف")))
+            c.receivePasurState(org.json.JSONObject("""
+                {"roomId":"HK1","remaining":15000,"duration":15000,"state":{
+                "version":1,"turn":0,"round":1,"deal":1,"opponentCount":4,"score":[0,0],
+                "sur":[0,0],"clubs":[0,0],"hand":["Ac","Ks","4h","Jd"],"winner":-1,
+                "table":["10d","2s","8c","5h"],"choices":{"Ac":[["10d"]]}}}
+            """))
+        }
+        ui.onNodeWithContentDescription("آس گشنیز", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("گفتگوی میز").assertIsDisplayed()
+        ui.onNodeWithContentDescription("صحبت صوتی").assertIsDisplayed()
+        ui.onNodeWithText("حریف", useUnmergedTree = true).assertIsDisplayed()
+    }
+
     @Test fun menchOpensItsOwnLobbyWithFriendsAndChat() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent {
-            if (c.currentScreen == AppScreen.HOKM_LOBBY && c.menchLobby) MenchLobby(c)
+            if (c.currentScreen == AppScreen.HOKM_LOBBY && c.menchLobby) SocialTableLobby(c)
             else ArcadeLibrary(c)
         }
         ui.onNodeWithText("منچ").performScrollTo().performClick()
