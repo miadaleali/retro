@@ -43,7 +43,7 @@ async function publish(hub, recipient, event) {
   if (!allowed) return;
   const name = who.displayName || who.senderName || 'بازیکن';
   const titles = { friend_request: 'درخواست دوستی', private_chat_message: 'پیام خصوصی',
-    room_invitation: 'دعوت به بازی سگا', hokm_room_invitation: event.room?.checkers ? 'دعوت به میز چکرز' : event.room?.domino ? 'دعوت به میز دومینو' : event.room?.dooz ? 'دعوت به میز دوز' : event.room?.pasur ? 'دعوت به میز یازده' : event.room?.mench ? 'دعوت به میز منچ' : event.room?.spades ? 'دعوت به میز اسپیدز' : 'دعوت به میز حکم' };
+    room_invitation: 'دعوت به بازی سگا', hokm_room_invitation: event.room?.chess ? 'دعوت به میز شطرنج' : event.room?.checkers ? 'دعوت به میز چکرز' : event.room?.domino ? 'دعوت به میز دومینو' : event.room?.dooz ? 'دعوت به میز دوز' : event.room?.pasur ? 'دعوت به میز یازده' : event.room?.mench ? 'دعوت به میز منچ' : event.room?.spades ? 'دعوت به میز اسپیدز' : 'دعوت به میز حکم' };
   const alert = await Alert.create({ recipient, sender, kind: event.type, title: titles[event.type],
     body: event.type === 'private_chat_message' ? name + ' · ' + who.text : name + ' · ' + titles[event.type],
     roomId: event.room?.id, expiresAt: new Date(Date.now() + (event.room ? 3600000 : 86400000 * 3)) });

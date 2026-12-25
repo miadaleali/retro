@@ -1978,13 +1978,22 @@ fun RoomLobbyScreen(controller: SegaAppController) {
                 }
 
                 // START MULTIPLAYER GAME CTA
-                val readyToStart = isHost && controller.roomConnectionReady && !controller.leavingForSolo
+                val rematch = room.consoleRound != null && room.seat2 != null
+                val bothReady = room.seat1?.ready == true && room.seat2?.ready == true
+                val mineReady = (if (isHost) room.seat1 else room.seat2)?.ready == true
+                val readyToStart = isHost && controller.roomConnectionReady && !controller.leavingForSolo &&
+                    (!rematch || bothReady)
+                if (!typing && rematch && (!mineReady || !bothReady)) {
+                    SegaOutlinedButton(if (mineReady) "لغو آمادگی" else "آماده‌ام",
+                        { controller.setConsoleReady(!mineReady) }, Modifier.fillMaxWidth())
+                }
                 if (!typing) SegaButton(
                     text = when {
                         controller.leavingForSolo -> "در حال شروع بازی…"
                         room.seat2 == null && isHost && !room.supportsSolo -> "خروج از اتاق و بازی تک‌نفره"
                         room.seat2 == null && isHost -> "شروع بازی تک‌نفره"
                         room.seat2 == null -> "منتظر میزبان"
+                        rematch && !bothReady -> "در انتظار آمادگی هر دو بازیکن"
                         isHost -> "شروع بازی با ${room.seat2.displayName}"
                         else -> "در انتظار شروع بازی توسط میزبان"
                     },

@@ -326,7 +326,7 @@ fun SegaGameplayScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     SegaIconButton(Icons.AutoMirrored.Filled.ExitToApp, { controller.exitConsoleGame() },
-                        contentDescription = if (room.solo && !room.localSolo) "بازگشت به اتاق" else "خروج",
+                        contentDescription = if ((room.solo && !room.localSolo) || room.consoleRound != null) "بازگشت به اتاق" else "خروج",
                         containerColor = SegaColors.RubyDanger, contentColor = Color.White)
                     Column(Modifier.weight(1f)) {
                         Text(room.game.titleFa + if (room.solo) " • تک‌نفره" else " • دسته ${controller.myController}",

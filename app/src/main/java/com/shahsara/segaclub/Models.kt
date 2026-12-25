@@ -73,7 +73,8 @@ data class GameRoom(
     val localSolo: Boolean = false,
     val nardRound: Int = 0,
     val nardTarget: Int = 1,
-    val nardScore: List<Int>? = null
+    val nardScore: List<Int>? = null,
+    val consoleRound: Int? = null
 )
 
 internal fun localSoloRoom(user: UserProfile, game: SegaGame) = GameRoom(

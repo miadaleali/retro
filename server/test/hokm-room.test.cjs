@@ -21,6 +21,7 @@ function club() {
       if (id === '../games/shelem') return require('../src/games/shelem');
       if (id === '../games/mench') return require('../src/games/mench');
       if (id === '../games/pasur') return require('../src/games/pasur');
+      if (id === '../games/chess') return require('../src/games/chess');
       if (id === '../games/checkers') return require('../src/games/checkers');
       if (id === '../games/domino') return require('../src/games/domino');
       if (id === '../games/dooz') return require('../src/games/dooz');
@@ -111,6 +112,8 @@ test('native backgammon uses the club room for invites, chat, voice, state recov
   await host.send('nard_shared_action',{roomId:room.id,packet:{kind:'move',version:0,from:0,to:25,die:1}});
   assert.equal(guest.last('nard_shared_state').packet.game.phase,'won');
   assert.equal(guest.last('room_updated').room.status,'ready');
+  assert.ok(!room.seat1.ready && !room.seat2.ready);
+  for (const p of [host,guest]) await p.send('nard_table',{roomId:room.id,action:'ready',value:true});
   await host.send('start_game');
   assert.equal(room.nardState.phase,'opening');
   assert.equal(room.seat2.id,'jade');
@@ -411,6 +414,13 @@ test('a white flag agreement that reaches the target sends the result before ret
   assert.equal(room.status,'waiting');
   assert.deepEqual([room.seats[0].userId,room.seats[2].userId],['host','partner']);
   assert.ok(room.seats.every(s=>!s.isReady));
+  await host.send('toggle_hokm_ready');
+  await host.send('start_hokm_game');
+  assert.equal(room.status,'waiting');
+  await partner.send('toggle_hokm_ready');
+  await host.send('start_hokm_game');
+  assert.equal(room.status,'playing');
+  assert.equal(partner.last('shelem_state').mySeat,2);
 });
 
 test('guest remains unseated until joining with the matching library cartridge', async () => {
@@ -660,6 +670,10 @@ test('backgammon readiness, mutual end vote, stale flags, surrender and host mod
   await act(guest, 'red');
   assert.equal(room.status, 'ready');
   await host.send('start_game');
+  assert.equal(room.status, 'ready');
+  await act(host,'ready');
+  await act(guest,'ready');
+  await host.send('start_game');
   await act(host, 'white', true, 1);
   assert.equal(room.status, 'playing');
   await act(guest, 'white');
@@ -784,6 +798,7 @@ test('Mench times out both phases and returns a finished table to waiting', asyn
   room.menchTimer.fn();
   assert.equal(room.status, 'waiting');
   assert.equal(room.menchGame, null);
+  assert.ok(room.seats.every(s=>!s.isReady));
 });
 
 test('Pasur has exactly two seats, private hands, protected turns and a timed bot', async () => {
@@ -952,4 +967,60 @@ test('Checkers lobby, chat, input, timeout and reconnection', async () => {
   assert.equal(g.version,2);
   await guest.send('join_hokm_room',{roomId:room.id});
   assert.equal(guest.last('checkers_state').state.version,2);
+});
+
+test('chess seat ownership, legal moves, return and readiness for a rematch', async () => {
+  const {hub,player} = club();
+  const a = player('a'), b = player('b');
+  for (const p of [a,b]) hub.clients.get(p.ws).supportsChess = true;
+  await a.send('create_hokm_room',{gameType:'chess'});
+  const room = [...hub.hokmRooms.values()][0];
+  const roomId = room.id;
+  await b.send('join_hokm_room',{roomId});
+  await a.send('start_hokm_game');
+  const match = room.duelGame.match;
+  const move = (p,from,to) => p.send('chess_action',{roomId,match,version:room.duelGame.version,from,to});
+  assert.equal(room.duelTimer.ms,30000);
+  await move(b,53,45);
+  assert.equal(room.duelGame.version,0);
+  await move(a,53,45);
+  await move(b,12,28);
+  await move(a,54,38);
+  await move(b,3,39);
+  assert.equal(a.last('chess_state').state.winner,1);
+  room.duelTimer.fn();
+  assert.equal(room.status,'waiting');
+  assert.deepEqual([...room.seats].map(s=>s.userId),['a','b']);
+  assert.ok(room.seats.every(s=>!s.isReady));
+  await a.send('toggle_hokm_ready');
+  await a.send('start_hokm_game');
+  assert.equal(room.status,'waiting');
+  await b.send('toggle_hokm_ready');
+  await a.send('start_hokm_game');
+  assert.notEqual(room.duelGame.match,match);
+});
+
+test('both console players return to seats and stale exit cannot end a rematch', async () => {
+  const {hub,player} = club();
+  const a = player('a'), b = player('b');
+  for (const p of [a,b]) hub.clients.get(p.ws).rematch = true;
+  await a.send('create_room',{gameId:'sonic2'});
+  const roomId = a.last('room_joined').room.id;
+  const room = hub.rooms.get(roomId);
+  await b.send('join_room',{roomId});
+  await a.send('start_game',{roomId});
+  const round = room.consoleRound;
+  await b.send('end_console_game',{roomId,round});
+  assert.equal(room.status,'ready');
+  assert.ok(!room.seat1.ready && !room.seat2.ready);
+  await b.send('join_room',{roomId});
+  assert.equal(b.last('room_joined').room.seat2.ready,false);
+  await a.send('console_ready',{roomId,round,ready:true});
+  await a.send('start_game',{roomId});
+  assert.equal(room.status,'ready');
+  await b.send('console_ready',{roomId,round,ready:true});
+  await a.send('start_game',{roomId});
+  await b.send('end_console_game',{roomId,round});
+  assert.equal(room.status,'playing');
+  assert.equal(room.consoleRound,round+1);
 });

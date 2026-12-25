@@ -113,15 +113,18 @@ internal fun ArcadeLibrary(controller: SegaAppController, modifier: Modifier = M
     val retro = SHAHSARA_RETRO_GAMES.first { it.isSegaConsole }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!featured) Text("بازی‌ها", style = SegaTypography.Headline)
-        val cards = listOf("hokm", "shelem", "spades", "backgammon", "mench", "11", "dooz", "domino", "checkers").map { id ->
+        val cards = listOf("hokm", "shelem", "spades", "backgammon", "mench", "11", "dooz", "domino", "checkers", "chess").map { id ->
             SHAHSARA_CARD_GAMES.first { it.id == id }
         }
         GameGrid(listOf(retro) + cards, controller)
         if (!featured) {
             Text("کنسول‌های دیگر", style = SegaTypography.Title)
             GameGrid(SHAHSARA_RETRO_GAMES.filterNot { it.isSegaConsole }, controller)
-            Text("بازی‌های دیگر · به‌زودی", style = SegaTypography.Title)
-            GameGrid(SHAHSARA_CARD_GAMES.filterNot { it in cards }, controller)
+            val upcoming = SHAHSARA_CARD_GAMES.filterNot { it in cards }
+            if (upcoming.isNotEmpty()) {
+                Text("بازی‌های دیگر · به‌زودی", style = SegaTypography.Title)
+                GameGrid(upcoming, controller)
+            }
         }
     }
 }
@@ -142,8 +145,9 @@ private fun GameGrid(games: List<ShahsaraGameCatalogItem>, controller: SegaAppCo
                         val console = RetroConsole.entries.firstOrNull { it.key == game.id }
                         when {
                             game.id == "backgammon" -> controller.currentScreen = AppScreen.BACKGAMMON
-                            game.id in listOf("hokm", "shelem", "spades", "mench", "11", "dooz", "domino", "checkers") -> {
+                            game.id in listOf("hokm", "shelem", "spades", "mench", "11", "dooz", "domino", "checkers", "chess") -> {
                                 controller.dominoLobby = game.id == "domino"
+                                controller.chessLobby = game.id == "chess"
                                 controller.checkersLobby = game.id == "checkers"
                                 controller.doozLobby = game.id == "dooz"
                                 controller.pasurLobby = game.id == "11"

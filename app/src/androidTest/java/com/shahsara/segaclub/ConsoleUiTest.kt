@@ -162,6 +162,68 @@ class ConsoleUiTest {
         }
     }
 
+    @Test fun shelemResultReturnsToOwnSeatAndRequiresReadiness() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent {
+            if (c.currentScreen == AppScreen.HOKM_WAITING_ROOM) HokmWaitingRoomScreen(c)
+            MatchResultDialog(c)
+        }
+        ui.runOnIdle {
+            val room = org.json.JSONObject("""
+                {"id":"SH","name":"شلم","hostId":"friend","shelemRules":{},"status":"playing",
+                 "seats":[{"seatIndex":0,"userId":"friend"},{"seatIndex":2,"userId":"local"}]}
+            """)
+            c.currentHokmRoom = HokmRoomInfo("SH","شلم","friend")
+            c.currentScreen = AppScreen.HOKM_GAME
+            c.handleWsMessage(org.json.JSONObject("""
+                {"type":"shelem_state","mySeat":2,"state":{"id":"g","round":2,"phase":"result",
+                 "turn":0,"table":[],"score":[400,50],"result":{"points":[165,0],"over":true}}}
+            """).put("room",room))
+            assertTrue(c.currentScreen != AppScreen.HOKM_LOBBY)
+            c.handleWsMessage(org.json.JSONObject().put("type","hokm_room_updated")
+                .put("room",room.put("status","waiting")))
+            assertTrue(c.currentScreen == AppScreen.HOKM_WAITING_ROOM && c.myHokmSeat == 2)
+            assertTrue(c.currentHokmRoom?.seats?.get(2)?.userId == "local")
+        }
+        ui.onNodeWithText("پیروز شدید!").assertIsDisplayed()
+        ui.onNodeWithText("باشه").performClick()
+        ui.onNodeWithText("آماده‌ام").assertIsDisplayed()
+    }
+
+    @Test fun chessOpensAndSendsPawnMove() {
+        val c = ui.runOnUiThread { controller() }
+        var sent: org.json.JSONObject? = null
+        ui.setContent {
+            when {
+                c.currentScreen == AppScreen.HOKM_GAME -> DoozScreen(c) { sent = it; true }
+                c.chessLobby -> SocialTableLobby(c)
+                else -> ArcadeLibrary(c)
+            }
+        }
+        ui.onNodeWithText("شطرنج").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین شطرنج").assertIsDisplayed()
+        ui.runOnIdle {
+            c.currentHokmRoom = HokmRoomInfo("CH","شطرنج","local",dooz="chess",
+                seats=listOf(HokmPlayerSlot(0,userId="local"),HokmPlayerSlot(1)))
+            val board = MutableList(64) { -1 }
+            board[52] = 0
+            board[60] = 10
+            board[4] = 11
+            c.handleWsMessage(org.json.JSONObject("""
+                {"type":"chess_state","roomId":"CH","remaining":30000,"duration":30000,
+                 "state":{"match":"game","mode":"chess","version":0,"white":0,"turn":0,
+                 "winner":-1,"capture":false,"board":$board,"actions":[[52,36],[52,44]]}}
+            """))
+        }
+        ui.onNodeWithContentDescription("e2، سرباز سفید").performTouchInput { click() }
+        ui.onNodeWithContentDescription("e4، خالی").performTouchInput { click() }
+        ui.runOnIdle {
+            val packet = requireNotNull(sent)
+            assertTrue(packet.getString("type") == "chess_action" &&
+                packet.getInt("from")==52 && packet.getInt("to")==36)
+        }
+    }
+
     @Test fun checkersMoveIncomingMessageAndResult() {
         val c = ui.runOnUiThread { controller() }
         var sent: org.json.JSONObject? = null

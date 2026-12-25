@@ -220,7 +220,7 @@ class MainActivity : ComponentActivity() {
                         AppScreen.IN_GAME -> androidx.compose.runtime.key(appController.currentRoom?.id, appController.myController) {
                             SegaGameplayScreen(controller = appController)
                         }
-                        AppScreen.HOKM_LOBBY -> if (appController.checkersLobby || appController.dominoLobby || appController.doozLobby || appController.pasurLobby || appController.menchLobby) SocialTableLobby(appController) else HokmLobbyScreen(controller = appController)
+                        AppScreen.HOKM_LOBBY -> if (appController.chessLobby || appController.checkersLobby || appController.dominoLobby || appController.doozLobby || appController.pasurLobby || appController.menchLobby) SocialTableLobby(appController) else HokmLobbyScreen(controller = appController)
                         AppScreen.HOKM_WAITING_ROOM -> HokmWaitingRoomScreen(controller = appController)
                         AppScreen.HOKM_GAME -> when {
                             appController.currentHokmRoom?.domino == true -> DominoScreen(appController)

@@ -56,6 +56,8 @@ internal fun DoozScreen(controller: SegaAppController,
     val game = controller.doozState ?: return
     val me = controller.myHokmSeat
     if (room.dooz == null || room.seats.size != 2 || me !in 0..1) return
+    val chess = room.chess
+    val white = game.optInt("white",0)
     val checkers = room.checkers
     val nine = room.dooz == "nine"
     val turn = game.getInt("turn")
@@ -80,10 +82,12 @@ internal fun DoozScreen(controller: SegaAppController,
     }
     val seconds by remember(left) { derivedStateOf { (left.longValue + 999) / 1000 } }
     var selected by rememberSaveable(game.getString("match"), version) { mutableIntStateOf(game.optInt("forced",-1)) }
+    var promoting by rememberSaveable(game.getString("match"), version) { mutableIntStateOf(-1) }
     var panel by rememberSaveable(room.id) { mutableStateOf("") }
     LaunchedEffect(game.getString("match"), winner) {
         if (winner >= 0) controller.matchResult = MatchResult(room.gameName,
             if (winner == 2) null else winner == me, when {
+                chess -> game.optString("reason") + "  ·  " + game.optJSONObject("last")?.optString("san").orEmpty()
                 winner == 2 -> "هر دو بازیکن مساوی شدند"
                 checkers -> "مهره‌های باقی‌مانده  ·  شما ${board.count { it%2 == me }}  ·  حریف ${board.count { it%2 == 1-me }}"
                 nine -> "دوز ۹ مهره‌ای"
@@ -97,6 +101,7 @@ internal fun DoozScreen(controller: SegaAppController,
     fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
     val choose: (Int) -> Unit = { i ->
         when {
+            chess && i in targets && board[selected] in 0..1 && (i<8 || i>=56) -> promoting = i
             i in targets -> controller.playDooz(game, selected, i, send)
             i in origins -> selected = if (selected == i && game.optInt("forced",-1) < 0) -1 else i
             else -> Unit
@@ -140,7 +145,8 @@ internal fun DoozScreen(controller: SegaAppController,
                     Column(Modifier.weight(1f)) {
                         Text(name(i), color = Color.White, style = SegaTypography.BodyBold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
-                        Text(if (checkers) "${board.count { it%2 == i }} مهره · ${board.count { it == i+2 }} شاه"
+                        Text(if (chess) (if (i == white) "سفید" else "سیاه")
+                            else if (checkers) "${board.count { it%2 == i }} مهره · ${board.count { it == i+2 }} شاه"
                             else if (nine) "ذخیره ${stock[i]}  •  روی میز ${board.count { it == i }}"
                             else if (i == 0) "ضربدر  ×" else "دایره  ○", color = color, style = SegaTypography.Caption)
                     }
@@ -153,6 +159,9 @@ internal fun DoozScreen(controller: SegaAppController,
         TableStatus(controller, when {
             winner == 2 -> "بازی مساوی شد"
             winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)}"
+            chess && game.optBoolean("check") -> "کیش  ·  نوبت ${name(turn)}"
+            chess && selected >= 0 -> "مقصد حرکت را انتخاب کنید"
+            chess -> "نوبت ${name(turn)}  ·  " + (game.optJSONObject("last")?.optString("san") ?: "سفید شروع می‌کند")
             turn != me -> if (capture && !checkers) "حریف یک مهره برمی‌دارد" else "نوبت ${name(turn)}"
             checkers && game.optInt("forced",-1) >= 0 -> "با همین مهره پرش را ادامه دهید"
             checkers && capture -> "زدن اجباری است · مهرهٔ روشن را انتخاب کنید"
@@ -166,7 +175,12 @@ internal fun DoozScreen(controller: SegaAppController,
         }, openChat = { panel = "chat" })
     }
     val surface: @Composable () -> Unit = {
-        if (checkers) CheckersBoard(board, me, selected, origins, targets, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
+        if (chess) {
+            val last = game.optJSONObject("last")
+            val checked = if (!game.optBoolean("check")) -1 else if (turn == white) 10 else 11
+            ChessBoard(board, me != white, selected, origins, targets,
+                last?.optInt("from") ?: -1, last?.optInt("to") ?: -1, checked, choose)
+        } else if (checkers) CheckersBoard(board, me, selected, origins, targets, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
         else DoozBoard(nine, board, line, selected, origins, targets, capture, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
     }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -187,11 +201,25 @@ internal fun DoozScreen(controller: SegaAppController,
                 }
             }
         }
+        if (promoting >= 0 && active) {
+            SegaModalDialog("ارتقای سرباز", onDismiss = { promoting = -1 }) {
+                for ((piece,title) in listOf("q" to "وزیر","r" to "رخ","b" to "فیل","n" to "اسب")) {
+                    SegaOutlinedButton(title, {
+                        controller.playDooz(game,selected,promoting,send,piece)
+                        promoting = -1
+                    })
+                }
+            }
+        }
         when (panel) {
             "invite" -> TableInviteDialog(controller, room) { panel = "" }
             "chat" -> HokmTableChatModal(controller) { panel = "" }
             "menu" -> SegaModalDialog("${room.gameName} ${room.targetLabel}", onDismiss = { panel = "" }) {
-                if (checkers) {
+                if (chess) {
+                    Text("ابتدا مهره و سپس مقصد را لمس کنید. نقطه‌ها حرکت مجاز و حلقه‌های قرمز گرفتن مهره را نشان می‌دهند.")
+                    Text("برای قلعه، شاه را دو خانه به سمت رخ حرکت دهید. آن‌پاسان و انتخاب مهره در ارتقای سرباز فعال است.")
+                    Text("مات پایان بازی است. پات، کمبود مهره، تکرار سه‌باره و قانون پنجاه حرکت مساوی محسوب می‌شوند.")
+                } else if (checkers) {
                     Text("مهره‌ها روی خانه‌های تیره یک خانه مورب به جلو می‌روند. اگر امکان زدن باشد باید از روی مهرهٔ حریف بپرید و پرش‌های همان مهره را ادامه دهید.")
                     Text("رسیدن به ردیف آخر نوبت را تمام می‌کند. شاه می‌تواند به عقب هم حرکت کند. با گرفتن همهٔ مهره‌ها یا بستن راه حریف برنده می‌شوید.")
                     Text("تکرار سه‌بارهٔ وضعیت یا ۸۰ نوبت بدون زدن یا حرکت مهرهٔ عادی مساوی است.")
@@ -200,7 +228,7 @@ internal fun DoozScreen(controller: SegaAppController,
                     Text("بعد از چیدن مهره‌ها فقط به نقطهٔ خالی مجاور حرکت کنید. با سه مهره به هر جای خالی بپرید. کمتر از سه مهره یا نداشتن حرکت یعنی باخت.")
                     Text("تکرار سه‌بارهٔ وضعیت یا ۱۰۰ حرکت بدون زدن مهره مساوی است.")
                 } else Text("سه علامت خود را در یک ردیف، ستون یا قطر قرار دهید. اگر زمین پر شود و خطی شکل نگیرد، بازی مساوی است.")
-                Text("پس از ۱۵ ثانیه، ربات حرکت را انجام می‌دهد.")
+                Text(if (chess) "پس از ۳۰ ثانیه، ربات حرکت می‌کند." else "پس از ۱۵ ثانیه، ربات حرکت را انجام می‌دهد.")
                 if (!room.isFull) SegaOutlinedButton("اشتراک میز در باشگاه", {
                     controller.shareHokmRoomToPublicChat()
                     panel = ""

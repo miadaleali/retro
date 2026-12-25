@@ -98,9 +98,9 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
     var passwordSeat by remember { mutableIntStateOf(-1) }
     var roomPasswordInput by remember { mutableStateOf("") }
 
-    val gameName = if (nard) "تخته‌نرد" else if (controller.dominoLobby) "دومینو" else if (controller.checkersLobby) "چکرز" else if (controller.doozLobby) "دوز" else if (controller.pasurLobby) "یازده" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (controller.dominoLobby) "دومینو" else if (controller.chessLobby) "شطرنج" else if (controller.checkersLobby) "چکرز" else if (controller.doozLobby) "دوز" else if (controller.pasurLobby) "یازده" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
     val rooms = if (nard) controller.activeRooms.filter { it.isNard }.map { it.tableInfo() }
-        else controller.hokmRooms.filter { it.domino == controller.dominoLobby && it.checkers == controller.checkersLobby && (it.dooz != null && !it.checkers) == controller.doozLobby && it.pasur == controller.pasurLobby && it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
+        else controller.hokmRooms.filter { it.domino == controller.dominoLobby && it.chess == controller.chessLobby && it.checkers == controller.checkersLobby && (it.dooz != null && !it.chess && !it.checkers) == controller.doozLobby && it.pasur == controller.pasurLobby && it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
     val myUserId = controller.currentUser?.id ?: ""
     val myOpenRoom = remember(rooms.toList(), myUserId) {
         if (myUserId.isBlank()) null
@@ -227,7 +227,7 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
                                     .padding(8.dp)
                             ) {
                                 ShahsaraAssetImage(
-                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.dominoLobby) "game_icons/domino.png" else if (controller.checkersLobby) "game_icons/checkers.png" else if (controller.doozLobby) "game_icons/dooz.png" else if (controller.pasurLobby) "game_icons/11.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
+                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.dominoLobby) "game_icons/domino.png" else if (controller.chessLobby) "game_icons/chess.png" else if (controller.checkersLobby) "game_icons/checkers.png" else if (controller.doozLobby) "game_icons/dooz.png" else if (controller.pasurLobby) "game_icons/11.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
                                     contentDescription = "$gameName",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit
@@ -444,14 +444,15 @@ fun CreateHokmRoomDialog(
     onDismiss: () -> Unit
 ) {
     val domino = !nard && controller.dominoLobby
+    val chess = !nard && controller.chessLobby
     val checkers = !nard && controller.checkersLobby
-    val dooz = !nard && (controller.doozLobby || checkers)
+    val dooz = !nard && (controller.doozLobby || checkers || chess)
     var doozMode by remember { mutableStateOf(controller.savedDoozMode) }
     val pasur = !nard && controller.pasurLobby
     val mench = !nard && controller.menchLobby
     val shelem = !nard && controller.shelemLobby
     val spades = !nard && controller.spadesLobby
-    val gameName = if (nard) "تخته‌نرد" else if (domino) "دومینو" else if (checkers) "چکرز" else if (dooz) "دوز" else if (pasur) "یازده" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (domino) "دومینو" else if (chess) "شطرنج" else if (checkers) "چکرز" else if (dooz) "دوز" else if (pasur) "یازده" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
     var jokers by remember { mutableStateOf(true) }
     var aerial by remember { mutableStateOf(false) }
     var threePass by remember { mutableStateOf(false) }
@@ -482,6 +483,7 @@ fun CreateHokmRoomDialog(
         )
 
         if (nard) NardTargetPicker(selectedHandCount) { selectedHandCount = it }
+        else if (chess) Text("شطرنج استاندارد · میزبان سفید است. برای هر حرکت ۳۰ ثانیه فرصت دارید.")
         else if (checkers) Text("چکرز ۸×۸ · هر نفر ۱۲ مهره دارد. زدن اجباری است و مهره در انتهای مسیر شاه می‌شود.")
         else if (dooz) {
             Text("نوع دوز", style = SegaTypography.BodyBold)
