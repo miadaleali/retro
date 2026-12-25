@@ -98,9 +98,9 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
     var passwordSeat by remember { mutableIntStateOf(-1) }
     var roomPasswordInput by remember { mutableStateOf("") }
 
-    val gameName = if (nard) "تخته‌نرد" else if (controller.doozLobby) "دوز" else if (controller.pasurLobby) "یازده" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (controller.dominoLobby) "دومینو" else if (controller.doozLobby) "دوز" else if (controller.pasurLobby) "یازده" else if (controller.menchLobby) "منچ" else if (controller.spadesLobby) "اسپیدز" else if (controller.shelemLobby) "شلم" else "حکم"
     val rooms = if (nard) controller.activeRooms.filter { it.isNard }.map { it.tableInfo() }
-        else controller.hokmRooms.filter { (it.dooz != null) == controller.doozLobby && it.pasur == controller.pasurLobby && it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
+        else controller.hokmRooms.filter { it.domino == controller.dominoLobby && (it.dooz != null) == controller.doozLobby && it.pasur == controller.pasurLobby && it.mench == controller.menchLobby && it.spades == controller.spadesLobby && (it.shelem != null) == controller.shelemLobby }
     val myUserId = controller.currentUser?.id ?: ""
     val myOpenRoom = remember(rooms.toList(), myUserId) {
         if (myUserId.isBlank()) null
@@ -227,7 +227,7 @@ fun HokmLobbyScreen(controller: SegaAppController, nard: Boolean = false,
                                     .padding(8.dp)
                             ) {
                                 ShahsaraAssetImage(
-                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.doozLobby) "game_icons/dooz.png" else if (controller.pasurLobby) "game_icons/11.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
+                                    assetPath = if (nard) "game_icons/backgammon.png" else if (controller.dominoLobby) "game_icons/domino.png" else if (controller.doozLobby) "game_icons/dooz.png" else if (controller.pasurLobby) "game_icons/11.png" else if (controller.menchLobby) "game_icons/mench.png" else if (controller.spadesLobby) "game_icons/spades.png" else if (controller.shelemLobby) "game_icons/shelem.png" else "game_icons/hokm.png",
                                     contentDescription = "$gameName",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Fit
@@ -378,7 +378,7 @@ internal fun HokmRoomRowCard(
         }
 
         if (room.status == "playing") {
-            Text(if (room.dooz != null || room.pasur || room.nard || room.mench) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
+            Text(if (room.domino || room.dooz != null || room.pasur || room.nard || room.mench) "در حال بازی" else "در حال بازی · تیم آبی ${room.teamScore[0]}  |  تیم قرمز ${room.teamScore[1]}",
                 style = SegaTypography.BodyBold, color = SegaColors.TextPrimary)
         }
         Spacer(Modifier.height(8.dp))
@@ -443,13 +443,14 @@ fun CreateHokmRoomDialog(
     nard: Boolean = false,
     onDismiss: () -> Unit
 ) {
+    val domino = !nard && controller.dominoLobby
     val dooz = !nard && controller.doozLobby
     var doozMode by remember { mutableStateOf(controller.savedDoozMode) }
     val pasur = !nard && controller.pasurLobby
     val mench = !nard && controller.menchLobby
     val shelem = !nard && controller.shelemLobby
     val spades = !nard && controller.spadesLobby
-    val gameName = if (nard) "تخته‌نرد" else if (dooz) "دوز" else if (pasur) "یازده" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
+    val gameName = if (nard) "تخته‌نرد" else if (domino) "دومینو" else if (dooz) "دوز" else if (pasur) "یازده" else if (mench) "منچ" else if (spades) "اسپیدز" else if (shelem) "شلم" else "حکم"
     var jokers by remember { mutableStateOf(true) }
     var aerial by remember { mutableStateOf(false) }
     var threePass by remember { mutableStateOf(false) }
@@ -457,13 +458,13 @@ fun CreateHokmRoomDialog(
         mutableStateOf("میز $gameName ${controller.currentUser?.displayName ?: "شاه‌سرا"}")
     }
     var selectedHandCount by remember { mutableIntStateOf(if (nard) controller.nardTarget else if (spades) controller.savedSpadesTarget else if (shelem) 400 else controller.savedHokmHandCount) }
-    var pasurInput by remember { mutableStateOf(controller.savedPasurTarget.toString()) }
-    val pasurTarget = pasurInput.toIntOrNull()?.takeIf { it in 1..999 }
+    var scoreInput by remember { mutableStateOf((if (domino) controller.savedDominoTarget else controller.savedPasurTarget).toString()) }
+    val scoreTarget = scoreInput.toIntOrNull()?.takeIf { it in 1..999 }
     var selectedMinLevel by remember { mutableIntStateOf(controller.savedHokmMinLevel) }
     var isPrivate by remember { mutableStateOf(controller.savedHokmIsPrivate) }
     var password by remember { mutableStateOf(controller.savedHokmPassword) }
     var chatEnabled by remember { mutableStateOf(controller.savedHokmChatEnabled) }
-    var voiceEnabled by remember { mutableStateOf(nard || dooz || pasur || mench || controller.savedHokmVoiceEnabled) }
+    var voiceEnabled by remember { mutableStateOf(nard || domino || dooz || pasur || mench || controller.savedHokmVoiceEnabled) }
 
     SegaModalDialog(
         title = "ساخت میز جدید $gameName شاه‌سرا",
@@ -493,20 +494,20 @@ fun CreateHokmRoomDialog(
             }
             Text(if (doozMode == "nine") "سه مهره را در یک خط بگذارید و یک مهرهٔ حریف را بردارید."
                 else "با سه علامت یکسان در یک ردیف، ستون یا قطر برنده شوید.", style = SegaTypography.Body)
-        } else if (pasur) {
+        } else if (domino || pasur) {
             Text("سقف امتیاز بازی", style = SegaTypography.BodyBold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(31, 62, 100).forEach { value ->
-                    val active = pasurTarget == value
-                    Box(Modifier.weight(1f).height(42.dp).arcadeTab(active) { pasurInput = value.toString() },
+                (if (domino) listOf(50, 100, 150) else listOf(31, 62, 100)).forEach { value ->
+                    val active = scoreTarget == value
+                    Box(Modifier.weight(1f).height(42.dp).arcadeTab(active) { scoreInput = value.toString() },
                         contentAlignment = Alignment.Center) {
                         Text(shelemNumber(value), color = if (active) Color.White else SegaColors.TextPrimary)
                     }
                 }
             }
-            SegaTextField(pasurInput, { input ->
+            SegaTextField(scoreInput, { input ->
                 if (input.length <= 3 && input.all { it.isDigit() }) {
-                    pasurInput = input.map { it.digitToInt().digitToChar() }.joinToString("")
+                    scoreInput = input.map { it.digitToInt().digitToChar() }.joinToString("")
                 }
             }, "امتیاز دلخواه از ۱ تا ۹۹۹", Modifier.fillMaxWidth())
             Text("برای سقف دلخواه، عددی از ۱ تا ۹۹۹ وارد کنید.", style = SegaTypography.Caption)
@@ -617,7 +618,7 @@ fun CreateHokmRoomDialog(
                 iconTint = SegaColors.SegaBlueGlow
             )
             SegaSwitchRow(
-                title = if (dooz || pasur || mench) "گفتگوی صوتی بازیکنان" else "گفتگوی صوتی همزمان با یار و رقبا",
+                title = if (domino || dooz || pasur || mench) "گفتگوی صوتی بازیکنان" else "گفتگوی صوتی همزمان با یار و رقبا",
                 checked = voiceEnabled,
                 onCheckedChange = { voiceEnabled = it },
                 icon = Icons.Default.Mic,
@@ -648,7 +649,7 @@ fun CreateHokmRoomDialog(
             )
             SegaButton(
                 text = "ساخت میز و ورود به اتاق",
-                enabled = (!nard && !dooz && !pasur && !mench) || ((!pasur || pasurTarget != null) && controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
+                enabled = (!nard && !domino && !dooz && !pasur && !mench) || (((!domino && !pasur) || scoreTarget != null) && controller.roomConnectionReady && roomName.isNotBlank() && (!isPrivate || password.isNotBlank())),
                 icon = Icons.Default.AddCircleOutline,
                 containerColor = SegaColors.SegaBlue,
                 contentColor = Color.White,
@@ -657,7 +658,7 @@ fun CreateHokmRoomDialog(
                         chatEnabled, voiceEnabled, selectedHandCount)
                     else controller.createHokmRoom(
                         roomName = roomName,
-                        targetScore = if (pasur) pasurTarget ?: 62 else selectedHandCount,
+                        targetScore = if (pasur || domino) requireNotNull(scoreTarget) else selectedHandCount,
                         minLevel = selectedMinLevel,
                         isPrivate = isPrivate,
                         password = password,
@@ -829,7 +830,7 @@ fun HokmWaitingRoomScreen(controller: SegaAppController, nardRoom: GameRoom? = n
         val isSeatedMe = seated.userId == controller.currentUser?.id
         SegaModalDialog(
             title = seated.displayName ?: "بازیکن",
-            subtitle = if (room.dooz != null || room.pasur) room.gameName else if (room.mench) menchNames[seated.seatIndex] else if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
+            subtitle = if (room.domino || room.dooz != null || room.pasur) room.gameName else if (room.mench) menchNames[seated.seatIndex] else if (room.nard) (if (seated.seatIndex == 0) "سفید" else "مشکی") else if (seated.seatIndex % 2 == 0) "تیم آبی" else "تیم قرمز",
             icon = Icons.Default.Person,
             onDismiss = { clickedSeatedPlayer = null }
         ) {

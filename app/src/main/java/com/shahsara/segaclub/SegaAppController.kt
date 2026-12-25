@@ -138,6 +138,35 @@ class SegaAppController(context: Context) {
     private var shelemOperation = 0L
     private data class FlagIntent(val match: String, val round: Int, val color: String, val raised: Boolean)
     private var roomFlagIntent: FlagIntent? = null
+    var dominoLobby by mutableStateOf(false)
+    private var serverSupportsDomino = false
+    var savedDominoTarget: Int
+        get() = prefs.getInt("pref_domino_target", 100)
+        set(value) = prefs.edit().putInt("pref_domino_target", value).apply()
+    var dominoState by mutableStateOf<JSONObject?>(null)
+        private set
+    var dominoDeadline by mutableStateOf(0L)
+        private set
+
+    internal fun receiveDominoState(packet: JSONObject) {
+        val room = currentHokmRoom ?: return
+        val state = packet.optJSONObject("state") ?: return
+        if (!room.domino || room.id != packet.optString("roomId")) return
+        dominoDeadline = android.os.SystemClock.elapsedRealtime() + packet.optLong("remaining")
+        dominoState = state.put("duration", packet.optLong("duration", 15000))
+        currentScreen = AppScreen.HOKM_GAME
+    }
+
+    internal fun playDomino(state: JSONObject, tile: Int, side: String, send: (JSONObject) -> Boolean) {
+        val room = currentHokmRoom ?: return
+        if (!room.domino || state !== dominoState || state.optInt("turn") != myHokmSeat ||
+            android.os.SystemClock.elapsedRealtime() >= dominoDeadline) return
+        val packet = JSONObject().put("type", "domino_action").put("roomId", room.id)
+            .put("match", state.getString("match")).put("version", state.getInt("version"))
+            .put("tile", tile).put("side", side)
+        if (!send(packet)) showToast("حرکت ارسال نشد. اتصال میز را بررسی کنید.")
+    }
+
     var doozLobby by mutableStateOf(false)
     private var serverSupportsDooz = false
     var savedDoozMode: String
@@ -157,12 +186,16 @@ class SegaAppController(context: Context) {
         currentScreen = AppScreen.HOKM_GAME
     }
 
-    fun playDooz(state: JSONObject, from: Int, to: Int) {
+    internal fun sendTableAction(packet: JSONObject): Boolean = webSocket?.send(packet.toString()) == true
+
+    internal fun playDooz(state: JSONObject, from: Int, to: Int, send: (JSONObject) -> Boolean) {
         val room = currentHokmRoom ?: return
-        if (room.dooz == null || state !== doozState || !canPlayHokm || state.optInt("turn") != myHokmSeat) return
-        sendWsJson(JSONObject().put("type", "dooz_action").put("roomId", room.id)
+        if (room.dooz == null || state !== doozState || state.optInt("turn") != myHokmSeat ||
+            android.os.SystemClock.elapsedRealtime() >= doozDeadline) return
+        val packet = JSONObject().put("type", "dooz_action").put("roomId", room.id)
             .put("match", state.getString("match")).put("version", state.getInt("version"))
-            .put("from", from).put("to", to))
+            .put("from", from).put("to", to)
+        if (!send(packet)) showToast("حرکت ارسال نشد. اتصال میز را بررسی کنید.")
     }
 
     var pasurLobby by mutableStateOf(false)
@@ -801,7 +834,7 @@ class SegaAppController(context: Context) {
         if (authToken.isBlank()) return
         socketSession = java.util.UUID.randomUUID().toString()
         val req = Request.Builder()
-            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&dooz=1&pasur=1&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
+            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&domino=1&dooz=1&pasur=1&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
             .build()
 
         sessionNetwork = appContext.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork
@@ -1043,6 +1076,7 @@ class SegaAppController(context: Context) {
             "nard_shared_state" -> if (currentRoom?.isNard == true && currentRoom?.id==obj.optString("roomId")) {
                 obj.optJSONObject("packet")?.let { onNardPacket?.invoke(it) }
             }
+            "domino_state" -> receiveDominoState(obj)
             "dooz_state" -> receiveDoozState(obj)
             "pasur_state" -> receivePasurState(obj)
             "mench_state" -> receiveMenchState(obj)
@@ -1186,6 +1220,10 @@ class SegaAppController(context: Context) {
         val hkArr = obj.optJSONArray("hokmRooms")
         if (hkArr != null) {
             hokmRooms.clear()
+            serverSupportsDomino = obj.has("dominoRooms")
+            obj.optJSONArray("dominoRooms")?.let { tables ->
+                for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
+            }
             serverSupportsDooz = obj.has("doozRooms")
             obj.optJSONArray("doozRooms")?.let { tables ->
                 for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
@@ -1221,13 +1259,14 @@ class SegaAppController(context: Context) {
     private fun parseHokmRoom(o: JSONObject): HokmRoomInfo {
         val sArr = o.optJSONArray("seats") ?: JSONArray()
         val dooz = o.optString("dooz").takeIf { it == "classic" || it == "nine" }
-        val seats = MutableList(if (dooz != null || o.optBoolean("pasur")) 2 else 4) { HokmPlayerSlot(seatIndex = it) }
+        val domino = o.optBoolean("domino")
+        val seats = MutableList(if (domino || dooz != null || o.optBoolean("pasur")) 2 else 4) { HokmPlayerSlot(seatIndex = it) }
         for (i in 0 until sArr.length()) {
             val s = HokmPlayerSlot.fromJson(sArr.getJSONObject(i))
             if (s.seatIndex in seats.indices) seats[s.seatIndex] = s
         }
         val rawName = o.optString("name", "میز حکم")
-        val label = if (dooz == null && !o.optBoolean("pasur") && !o.optBoolean("mench") && !o.optBoolean("spades") && o.optJSONObject("shelemRules") == null) ShelemRoomLabel.parse(rawName) else null
+        val label = if (!domino && dooz == null && !o.optBoolean("pasur") && !o.optBoolean("mench") && !o.optBoolean("spades") && o.optJSONObject("shelemRules") == null) ShelemRoomLabel.parse(rawName) else null
         return HokmRoomInfo(
             id = o.optString("id"),
             name = label?.name ?: rawName,
@@ -1239,6 +1278,7 @@ class SegaAppController(context: Context) {
             voiceEnabled = o.optBoolean("voiceEnabled", true),
             status = o.optString("status", "waiting"),
             seats = seats,
+            domino = domino,
             dooz = dooz,
             pasur = o.optBoolean("pasur"),
             mench = o.optBoolean("mench"),
@@ -1262,6 +1302,10 @@ class SegaAppController(context: Context) {
         shelem: ShelemRules? = null,
         doozMode: String = "classic"
     ) {
+        if (dominoLobby && !serverSupportsDomino) {
+            showToast("برای ساخت میز دومینو، سرور باشگاه باید به‌روز شود.")
+            return
+        }
         if (doozLobby && !serverSupportsDooz) {
             showToast("برای ساخت میز دوز، سرور باشگاه باید به‌روز شود.")
             return
@@ -1282,7 +1326,8 @@ class SegaAppController(context: Context) {
             ShelemRoomLabel(targetScore, shelem, roomName.trim().ifEmpty { "میز شلم" }).encode()
         } else roomName
         // Persist user's room creation settings for next time
-        if (doozLobby) savedDoozMode = doozMode
+        if (dominoLobby) savedDominoTarget = targetScore
+        else if (doozLobby) savedDoozMode = doozMode
         else if (pasurLobby) savedPasurTarget = targetScore
         else if (spadesLobby) savedSpadesTarget = targetScore
         else if (!pasurLobby && !menchLobby && shelem == null) savedHokmHandCount = targetScore
@@ -1295,6 +1340,7 @@ class SegaAppController(context: Context) {
 
         sendWsJson(JSONObject().apply {
             put("type", "create_hokm_room")
+            if (dominoLobby) put("gameType", "domino")
             if (doozLobby) put("gameType", "dooz").put("mode", doozMode)
             if (pasurLobby) put("gameType", "pasur").put("pasurTarget", targetScore)
             if (menchLobby) put("gameType", "mench")
@@ -1594,6 +1640,7 @@ class SegaAppController(context: Context) {
     }
 
     private fun selectCardLobby(room: HokmRoomInfo) {
+        dominoLobby = room.domino
         doozLobby = room.dooz != null
         pasurLobby = room.pasur
         menchLobby = room.mench
@@ -1602,6 +1649,7 @@ class SegaAppController(context: Context) {
     }
 
     private fun enterHokmWaitingRoom(room: HokmRoomInfo) {
+        dominoState = null
         doozState = null
         pasurState = null
         menchState = null
@@ -1642,7 +1690,7 @@ class SegaAppController(context: Context) {
             runRoomShelem("start", myHokmSeat)
             return
         }
-        if (room.dooz != null || room.pasur || room.mench || room.shelem != null) {
+        if (room.domino || room.dooz != null || room.pasur || room.mench || room.shelem != null) {
             sendWsJson(JSONObject().put("type", "start_hokm_game"))
             return
         }
@@ -1671,6 +1719,7 @@ class SegaAppController(context: Context) {
     }
 
     private fun leaveHokmRoomAfterRemoval() {
+        dominoState = null
         doozState = null
         pasurState = null
         menchState = null

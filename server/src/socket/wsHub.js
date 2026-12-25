@@ -1,6 +1,7 @@
 const NardRules = require('../games/backgammon');
 const { randomInt } = require('node:crypto');
 const BackgammonRooms = require('./backgammonRooms');
+const Domino = require('../games/domino');
 const Dooz = require('../games/dooz');
 const Pasur = require('../games/pasur');
 const Mench = require('../games/mench');
@@ -133,6 +134,7 @@ class WsHub {
       let activeHokmRoomId = null;
       let activeHokmSeat = -1;
       for (const [rId, r] of this.hokmRooms) {
+        if (r.domino && query.domino !== '1') continue;
         if (r.dooz && query.dooz !== '1') continue;
         if (r.pasur && query.pasur !== '1') continue;
         if (r.mench && query.mench !== '1') continue;
@@ -155,6 +157,7 @@ class WsHub {
         separateVoice: query.voiceV === '1',
         appActive: query.appActive !== 'false',
         nardMatch: query.nard === '2',
+        supportsDomino: query.domino === '1',
         supportsDooz: query.dooz === '1',
         supportsPasur: query.pasur === '1',
         supportsMench: query.mench === '1',
@@ -180,11 +183,12 @@ class WsHub {
         games: query.nintendo === '1' ? RETRO_GAMES : SEGA_GAMES,
         rooms: this.getPublicRoomsList(query.nintendo === '1'),
         hokmRooms: this.getHokmRoomsList(),
-        menchRooms: this.getHokmRoomsList(false, false, true),
-        doozRooms: this.getHokmRoomsList(false, false, false, false, true),
-        pasurRooms: this.getHokmRoomsList(false, false, false, true),
-        spadesRooms: this.getHokmRoomsList(false, true),
-        shelemRooms: this.getHokmRoomsList(true),
+        menchRooms: this.getHokmRoomsList("mench"),
+        dominoRooms: this.getHokmRoomsList("domino"),
+        doozRooms: this.getHokmRoomsList("dooz"),
+        pasurRooms: this.getHokmRoomsList("pasur"),
+        spadesRooms: this.getHokmRoomsList("spades"),
+        shelemRooms: this.getHokmRoomsList("shelem"),
         shelemTableVersion: 2,
         backgammonVersion: 1,
         nardRoomVersion: 2,
@@ -426,10 +430,12 @@ class WsHub {
     }
   }
 
-  getHokmRoomsList(shelem = false, spades = false, mench = false, pasur = false, dooz = false) {
+  getHokmRoomsList(kind = 'hokm') {
     const list = [];
-    for (const [, room] of this.hokmRooms) {
-      if (Boolean(room.dooz) === dooz && Boolean(room.pasur) === pasur && Boolean(room.mench) === mench && Boolean(room.spades) === spades && Boolean(room.shelemRules) === shelem) list.push(this.serializeHokmRoom(room));
+    for (const room of this.hokmRooms.values()) {
+      const game = room.domino ? 'domino' : room.dooz ? 'dooz' : room.pasur ? 'pasur' :
+        room.mench ? 'mench' : room.spades ? 'spades' : room.shelemRules ? 'shelem' : 'hokm';
+      if (game === kind) list.push(this.serializeHokmRoom(room));
     }
     return list.sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -445,6 +451,7 @@ class WsHub {
       chatEnabled: room.chatEnabled !== false,
       voiceEnabled: room.voiceEnabled !== false,
       status: room.status || 'waiting',
+      domino: room.domino,
       dooz: room.dooz,
       pasur: room.pasur,
       mench: room.mench,
@@ -461,11 +468,12 @@ class WsHub {
       type: 'lobby_update',
       rooms: this.getPublicRoomsList(),
       hokmRooms: this.getHokmRoomsList(),
-      menchRooms: this.getHokmRoomsList(false, false, true),
-      doozRooms: this.getHokmRoomsList(false, false, false, false, true),
-      pasurRooms: this.getHokmRoomsList(false, false, false, true),
-      spadesRooms: this.getHokmRoomsList(false, true),
-      shelemRooms: this.getHokmRoomsList(true),
+      menchRooms: this.getHokmRoomsList("mench"),
+      dominoRooms: this.getHokmRoomsList("domino"),
+      doozRooms: this.getHokmRoomsList("dooz"),
+      pasurRooms: this.getHokmRoomsList("pasur"),
+      spadesRooms: this.getHokmRoomsList("spades"),
+      shelemRooms: this.getHokmRoomsList("shelem"),
       onlineUsers: this.getOnlineUsersList(),
     };
     const full = JSON.stringify(state);
@@ -476,8 +484,8 @@ class WsHub {
   }
 
   sendDuel(ws, room, seat) {
-    this.send(ws, { type:room.dooz ? 'dooz_state' : 'pasur_state', roomId:room.id,
-      state:room.dooz ? Dooz.view(room.duelGame) : Pasur.view(room.duelGame, seat),
+    this.send(ws, { type:room.domino ? 'domino_state' : room.dooz ? 'dooz_state' : 'pasur_state', roomId:room.id,
+      state:room.domino ? Domino.view(room.duelGame, seat) : room.dooz ? Dooz.view(room.duelGame) : Pasur.view(room.duelGame, seat),
       duration:room.duelDuration, remaining:Math.max(0, room.duelDeadline - Date.now()) });
   }
 
@@ -501,7 +509,7 @@ class WsHub {
         this.broadcastLobbyState();
         return;
       }
-      if (room.dooz) Dooz.automatic(g); else Pasur.automatic(g);
+      (room.domino ? Domino : room.dooz ? Dooz : Pasur).automatic(g);
       this.publishDuel(room);
     }, delay);
     room.duelTimer = timer;
@@ -968,6 +976,11 @@ class WsHub {
 
       // ─── SHAHSARA 4-PLAYER HOKM MULTIPLAYER ROOMS ───────────────────────────
       case 'create_hokm_room': {
+        const domino = msg.gameType === 'domino';
+        if (domino && (!client.supportsDomino || !Number.isInteger(msg.targetScore) ||
+            msg.targetScore < 1 || msg.targetScore > 999)) {
+          return this.send(ws, { type:'error', message:'سقف دومینو باید بین ۱ و ۹۹۹ باشد.' });
+        }
         const dooz = msg.gameType === 'dooz' ? msg.mode : undefined;
         if (msg.gameType === 'dooz' && (!client.supportsDooz || !['classic','nine'].includes(dooz))) return;
         const pasur = msg.gameType === 'pasur';
@@ -989,12 +1002,12 @@ class WsHub {
         this.leaveCurrentHokmRoom(ws);
         const roomId = 'HK' + Math.random().toString(36).substring(2, 6).toUpperCase();
         const password = (msg.password || '').trim();
-        const targetScore = pasur ? (msg.pasurTarget ?? 62) : spades ? ([250, 500, 750].includes(msg.targetScore) ? msg.targetScore : 500)
+        const targetScore = domino ? msg.targetScore : pasur ? (msg.pasurTarget ?? 62) : spades ? ([250, 500, 750].includes(msg.targetScore) ? msg.targetScore : 500)
           : shelemRules?.targetScore || ([1, 3, 5, 7].includes(msg.targetScore) ? msg.targetScore : 7);
         const minLevel = Math.max(0, Math.min(500, parseInt(msg.minLevel, 10) || 0));
-        const roomName = (msg.roomName || `میز ${dooz ? 'دوز' : pasur ? 'یازده' : mench ? 'منچ' : spades ? 'اسپیدز' : 'حکم'} ${user.displayName}`).trim().slice(0, 40);
+        const roomName = (msg.roomName || `میز ${domino ? 'دومینو' : dooz ? 'دوز' : pasur ? 'یازده' : mench ? 'منچ' : spades ? 'اسپیدز' : 'حکم'} ${user.displayName}`).trim().slice(0, 40);
 
-        const seats = (dooz || pasur ? [0, 1] : [0, 1, 2, 3]).map(idx => ({
+        const seats = (domino || dooz || pasur ? [0, 1] : [0, 1, 2, 3]).map(idx => ({
           seatIndex: idx,
           userId: idx === 0 ? user.id : '',
           displayName: idx === 0 ? user.displayName : '',
@@ -1019,6 +1032,7 @@ class WsHub {
           status: 'waiting',
           seats,
           lastJoinOrder: 0,
+          domino,
           dooz,
           pasur,
           mench,
@@ -1048,6 +1062,9 @@ class WsHub {
           this.send(ws, { type: 'error', message: 'این میز بسته شده است' });
           return;
         }
+        if (room.domino && !client.supportsDomino) {
+          return this.send(ws, { type:'error', message:'برای دومینو نسخهٔ جدید باشگاه را نصب کنید.' });
+        }
         if (room.dooz && !client.supportsDooz) {
           return this.send(ws, { type:'error', message:'برای دوز نسخهٔ جدید باشگاه را نصب کنید.' });
         }
@@ -1064,7 +1081,7 @@ class WsHub {
           return this.send(ws, { type: 'error', message: 'برای بازی شلم نسخهٔ جدید باشگاه را نصب کنید.' });
         }
         if (room.password && room.password !== (msg.password || '').trim() && !room.seats.some(s => s.userId === user.id)) {
-          this.send(ws, { type: 'error', message: `رمز میز خصوصی ${room.dooz ? 'دوز' : room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} نادرست است 🔒` });
+          this.send(ws, { type: 'error', message: `رمز میز خصوصی ${room.domino ? 'دومینو' : room.dooz ? 'دوز' : room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} نادرست است 🔒` });
           return;
         }
 
@@ -1203,10 +1220,10 @@ class WsHub {
           senderUsername: user.username,
           senderPhotoUrl: user.photoUrl || '',
           avatarColor: user.avatarColor,
-          text: room.dooz ? `منتظر حریف در میز دوز (کد: ${room.id}) هستم!` : room.pasur ? `منتظر حریف در میز یازده (کد: ${room.id}) هستم!` : room.mench ? `🎲 منتظر شما در میز منچ (کد: ${room.id}) هستم!` : `🃏 منتظر یار و حریف در میز «${room.spades ? "اسپیدز" : room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
+          text: room.domino ? `منتظر حریف در میز دومینو (کد: ${room.id}) هستم!` : room.dooz ? `منتظر حریف در میز دوز (کد: ${room.id}) هستم!` : room.pasur ? `منتظر حریف در میز یازده (کد: ${room.id}) هستم!` : room.mench ? `🎲 منتظر شما در میز منچ (کد: ${room.id}) هستم!` : `🃏 منتظر یار و حریف در میز «${room.spades ? "اسپیدز" : room.shelemRules ? "شلم" : "حکم"} ${room.targetScore}» (کد: ${room.id}) هستم!`,
           roomInvite: {
             roomId: room.id,
-            gameTitle: room.dooz ? (room.dooz === 'nine' ? 'دوز ۹ مهره‌ای' : 'دوز سه‌درسه') : room.pasur ? `یازده ${room.targetScore} امتیازی` : room.mench ? 'منچ' : room.spades ? `اسپیدز ${room.targetScore} امتیازی` : room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
+            gameTitle: room.domino ? `دومینو ${room.targetScore} امتیازی` : room.dooz ? (room.dooz === 'nine' ? 'دوز ۹ مهره‌ای' : 'دوز سه‌درسه') : room.pasur ? `یازده ${room.targetScore} امتیازی` : room.mench ? 'منچ' : room.spades ? `اسپیدز ${room.targetScore} امتیازی` : room.shelemRules ? `شلم ${room.targetScore} امتیازی` : `حکم ${room.targetScore} دستی`,
             isPrivate: !!room.password,
           },
           timestamp: Date.now(),
@@ -1214,7 +1231,7 @@ class WsHub {
         this.publicMessages.push(chatItem);
         if (this.publicMessages.length > 60) this.publicMessages.shift();
         this.broadcastAll({ type: 'public_chat_message', message: chatItem });
-        this.send(ws, { type: 'toast', message: `میز ${room.dooz ? 'دوز' : room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} در چت عمومی باشگاه به اشتراک گذاشته شد 📢` });
+        this.send(ws, { type: 'toast', message: `میز ${room.domino ? 'دومینو' : room.dooz ? 'دوز' : room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} در چت عمومی باشگاه به اشتراک گذاشته شد 📢` });
         break;
       }
 
@@ -1235,14 +1252,15 @@ class WsHub {
         this.publishShelem(room);
         break;
       }
+      case 'domino_action':
       case 'dooz_action':
       case 'pasur_action': {
         const room = this.hokmRooms.get(client.currentHokmRoomId);
         const g = room?.duelGame;
         if (!g || room.id !== msg.roomId || g.match !== msg.match || g.version !== msg.version ||
             room.seats[g.turn].userId !== user.id || Date.now() >= room.duelDeadline) return;
-        if (Boolean(room.dooz) !== (msg.type === 'dooz_action')) return;
-        const changed = room.dooz ? Dooz.play(g, msg.from, msg.to) : Pasur.play(g, msg.card, msg.take);
+        if (msg.type !== (room.domino ? 'domino_action' : room.dooz ? 'dooz_action' : 'pasur_action')) return;
+        const changed = room.domino ? Domino.play(g, msg.tile, msg.side) : room.dooz ? Dooz.play(g, msg.from, msg.to) : Pasur.play(g, msg.card, msg.take);
         if (changed) this.publishDuel(room);
         break;
       }
@@ -1261,11 +1279,11 @@ class WsHub {
         const room = this.hokmRooms.get(roomId);
         const game = msg.gameState;
         if (!room || room.hostId !== user.id || room.status !== 'waiting') return;
-        if (room.dooz || room.pasur) {
+        if (room.domino || room.dooz || room.pasur) {
           if (room.seats.some(s => s.userId && !s.isReady)) return;
           room.status = 'playing';
           const opener = room.seats.findIndex(s => s.userId === user.id);
-          room.duelGame = room.dooz ? Dooz.start(opener, room.dooz) : Pasur.start(opener, room.targetScore);
+          room.duelGame = room.domino ? Domino.start(room.targetScore) : room.dooz ? Dooz.start(opener, room.dooz) : Pasur.start(opener, room.targetScore);
           this.broadcastHokmRoom(room.id, { type:'hokm_room_updated', room:this.serializeHokmRoom(room) });
           this.publishDuel(room);
           this.broadcastLobbyState();
@@ -1454,7 +1472,7 @@ class WsHub {
           room: this.serializeHokmRoom(room),
           password: room.password || '',
         });
-        this.send(ws, { type: 'toast', message: `دعوت‌نامه میز ${room.dooz ? 'دوز' : room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} برای دوست شما ارسال شد 📨` });
+        this.send(ws, { type: 'toast', message: `دعوت‌نامه میز ${room.domino ? 'دومینو' : room.dooz ? 'دوز' : room.pasur ? 'یازده' : room.mench ? 'منچ' : room.spades ? 'اسپیدز' : 'حکم'} برای دوست شما ارسال شد 📨` });
         break;
       }
 
@@ -1660,7 +1678,7 @@ class WsHub {
   expireCardSeat(room, userId) {
     const seat = room.seats.find(s => s.userId === userId);
     if (!seat || this.hokmRooms.get(room.id) !== room) return;
-    this.removeHokmSeat(room, userId, null, !room.dooz && !room.pasur && !room.mench && !seat.isConnected && room.status === 'playing');
+    this.removeHokmSeat(room, userId, null, !room.domino && !room.dooz && !room.pasur && !room.mench && !seat.isConnected && room.status === 'playing');
   }
 
   removeHokmSeat(room, userId, leavingSocket = null, endMatch = false) {
@@ -1672,7 +1690,7 @@ class WsHub {
     room.absences?.delete(userId);
     Object.assign(seat, { userId: '', displayName: '', photoUrl: '', isBot: false,
       isReady: false, isConnected: false, botRoundsPlayed: 0, level: 1 });
-    if (playing && !room.dooz && !room.pasur && !room.mench) this.recordTableDeparture(userId);
+    if (playing && !room.domino && !room.dooz && !room.pasur && !room.mench) this.recordTableDeparture(userId);
     for (const [ws, info] of this.clients) {
       if (info.currentHokmRoomId !== room.id || info.user.id !== userId) continue;
       info.currentHokmRoomId = null;

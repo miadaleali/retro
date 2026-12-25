@@ -437,13 +437,14 @@ data class HokmRoomInfo(
     val shelem: ShelemRules? = null,
     val usesRoomShelem: Boolean = false,
     val spades: Boolean = false,
+    val domino: Boolean = false,
     val dooz: String? = null,
     val pasur: Boolean = false,
     val mench: Boolean = false,
     val nard: Boolean = false
 ) {
-    val gameName get() = if (dooz != null) "دوز" else if (pasur) "یازده" else if (mench) "منچ" else if (nard) "تخته‌نرد" else if (spades) "اسپیدز" else if (shelem == null) "حکم" else "شلم"
-    val targetLabel get() = if (dooz != null) (if (dooz == "nine") "۹ مهره‌ای" else "سه‌درسه") else if (pasur) "۲ نفره · $targetScore امتیاز" else if (mench) "۴ نفره" else if (nard) "تا $targetScore امتیاز" else if (!spades && shelem == null) "$targetScore دستی" else "$targetScore امتیازی"
+    val gameName get() = if (domino) "دومینو" else if (dooz != null) "دوز" else if (pasur) "یازده" else if (mench) "منچ" else if (nard) "تخته‌نرد" else if (spades) "اسپیدز" else if (shelem == null) "حکم" else "شلم"
+    val targetLabel get() = if (dooz != null) (if (dooz == "nine") "۹ مهره‌ای" else "سه‌درسه") else if (domino || pasur) "۲ نفره · $targetScore امتیاز" else if (mench) "۴ نفره" else if (nard) "تا $targetScore امتیاز" else if (!spades && shelem == null) "$targetScore دستی" else "$targetScore امتیازی"
     val occupiedCount: Int get() = seats.count { it.isOccupied }
     val isFull: Boolean get() = occupiedCount == seats.size
     val readyToStart: Boolean get() = status == "waiting" && (!nard || isFull) && occupiedCount > 0 && seats.all { it.isEmpty || it.isReady }

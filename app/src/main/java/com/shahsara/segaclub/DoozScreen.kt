@@ -6,7 +6,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.disabled
+import org.json.JSONObject
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -45,7 +50,8 @@ internal fun doozPoint(i: Int, nine: Boolean): Offset {
 private fun JSONArray.values() = List(length()) { getInt(it) }
 
 @Composable
-internal fun DoozScreen(controller: SegaAppController) {
+internal fun DoozScreen(controller: SegaAppController,
+                        send: (JSONObject) -> Boolean = controller::sendTableAction) {
     val room = controller.currentHokmRoom ?: return
     val game = controller.doozState ?: return
     val me = controller.myHokmSeat
@@ -74,13 +80,13 @@ internal fun DoozScreen(controller: SegaAppController) {
     val seconds by remember(left) { derivedStateOf { (left.longValue + 999) / 1000 } }
     var selected by rememberSaveable(game.getString("match"), version) { mutableIntStateOf(-1) }
     var panel by rememberSaveable(room.id) { mutableStateOf("") }
-    val active = controller.canPlayHokm && me == turn && winner < 0 && seconds > 0
+    val active = me == turn && winner < 0 && seconds > 0
     val origins = if (active) actions.map { it[0] }.filter { it >= 0 }.toSet() else emptySet()
     val targets = if (active) actions.filter { it[0] == selected }.map { it[1] }.toSet() else emptySet()
     fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
     fun choose(i: Int) {
         when {
-            i in targets -> controller.playDooz(game, selected, i)
+            i in targets -> controller.playDooz(game, selected, i, send)
             i in origins -> selected = if (selected == i) -1 else i
         }
     }
@@ -131,7 +137,6 @@ internal fun DoozScreen(controller: SegaAppController) {
             Text(when {
                 winner == 2 -> "بازی مساوی شد"
                 winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)}"
-                !controller.canPlayHokm -> "در انتظار اتصال"
                 turn != me -> if (capture) "حریف یک مهره برمی‌دارد" else "نوبت ${name(turn)}"
                 capture -> "دوز ساختید! یک مهرهٔ حریف را بردارید"
                 !nine || stock[turn] > 0 -> "یک جای خالی را انتخاب کنید"
@@ -191,11 +196,26 @@ internal fun DoozScreen(controller: SegaAppController) {
 @Composable
 private fun DoozBoard(nine: Boolean, board: List<Int>, line: List<Int>, selected: Int,
                       origins: Set<Int>, targets: Set<Int>, capture: Boolean, last: Int, choose: (Int) -> Unit) {
+    val currentChoice by rememberUpdatedState(choose)
     val landing = remember(last) { Animatable(if (last < 0) 1f else .35f) }
     LaunchedEffect(last) { landing.animateTo(1f, tween(220)) }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(Modifier.aspectRatio(1f).clip(RoundedCornerShape(22.dp)).background(felt)
-            .border(2.dp, gold, RoundedCornerShape(22.dp))) {
+            .border(2.dp, gold, RoundedCornerShape(22.dp))
+            .testTag("dooz-board")
+            .pointerInput(nine) {
+                detectTapGestures { tap ->
+                    val p = Offset(tap.x / size.width, tap.y / size.height)
+                    if (nine) {
+                        val nearest = (0 until 24).minBy { (p - doozPoint(it, true)).getDistance() }
+                        if ((p - doozPoint(nearest, true)).getDistance() <= .085f) currentChoice(nearest)
+                    } else {
+                        val col = (p.x * 3).toInt().coerceIn(0, 2)
+                        val row = (p.y * 3).toInt().coerceIn(0, 2)
+                        currentChoice(row * 3 + col)
+                    }
+                }
+            }) {
             ShahsaraAssetImage("nard/walnut.jpg", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
@@ -252,8 +272,11 @@ private fun DoozBoard(nine: Boolean, board: List<Int>, line: List<Int>, selected
                     else -> if (owner == 0) "ضربدر" else "دایره"
                 }
                 Box(Modifier.absoluteOffset(maxWidth*p.x - hit/2, maxWidth*p.y - hit/2).size(hit)
-                    .clip(CircleShape).semantics { contentDescription = "خانه ${i+1}، $label" }
-                    .clickable(enabled = i in origins || i in targets) { choose(i) })
+                    .semantics {
+                        contentDescription = "خانه ${i+1}، $label"
+                        if (i in origins || i in targets) onClick { currentChoice(i); true }
+                        else disabled()
+                    })
             }
         }
     }

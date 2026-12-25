@@ -119,10 +119,11 @@ class ConsoleUiTest {
     }
 
     @Test fun doozLobbyOpensBothBoards() {
+        var sent: org.json.JSONObject? = null
         val c = ui.runOnUiThread { controller() }
         ui.setContent {
             when {
-                c.currentScreen == AppScreen.HOKM_GAME -> DoozScreen(c)
+                c.currentScreen == AppScreen.HOKM_GAME -> DoozScreen(c) { sent = it; true }
                 c.doozLobby -> SocialTableLobby(c)
                 else -> ArcadeLibrary(c)
             }
@@ -142,7 +143,51 @@ class ConsoleUiTest {
                 """))
             }
             ui.onNodeWithContentDescription("خانه $count، خالی").assertIsDisplayed()
+            ui.onNodeWithTag("dooz-board").performTouchInput {
+                click(center * (if (mode == "classic") .12f else .19f))
+            }
+            ui.runOnIdle {
+                val msg = requireNotNull(sent)
+                assertTrue(msg.getString("type") == "dooz_action" && msg.getString("match") == mode &&
+                    msg.getInt("from") == -1 && msg.getInt("to") == 0 && msg.getInt("version") == 0)
+                sent = null
+                val updated = org.json.JSONObject(c.doozState.toString()).put("turn",1)
+                    .put("version",1).put("actions",org.json.JSONArray())
+                updated.getJSONArray("board").put(0,0)
+                c.receiveDoozState(org.json.JSONObject().put("roomId","HKT").put("remaining",15000).put("state",updated))
+            }
+            ui.onNodeWithContentDescription(if (mode == "classic") "خانه 1، ضربدر" else "خانه 1، سبز").assertIsDisplayed()
             ui.onNodeWithContentDescription("گفتگوی میز").assertIsDisplayed()
+        }
+    }
+
+    @Test fun dominoOpeningMove() {
+        val c = ui.runOnUiThread { controller() }
+        var sent: org.json.JSONObject? = null
+        ui.setContent {
+            when {
+                c.currentScreen == AppScreen.HOKM_GAME -> DominoScreen(c) { sent = it; true }
+                c.dominoLobby -> SocialTableLobby(c)
+                else -> ArcadeLibrary(c)
+            }
+        }
+        ui.onNodeWithText("دومینو").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین دومینو").assertIsDisplayed()
+        ui.runOnIdle {
+            c.currentHokmRoom = HokmRoomInfo("HKT", "دومینو", "local", domino = true, targetScore = 100,
+                seats = listOf(HokmPlayerSlot(0, userId = "local"), HokmPlayerSlot(1)))
+            c.receiveDominoState(org.json.JSONObject("""
+                {"roomId":"HKT","remaining":15000,"duration":15000,"state":{
+                "match":"demo","version":1,"winner":-1,"turn":0,"round":1,"score":[0,0],
+                "opponentCount":7,"bankCount":14,"hand":[66,15],"chain":[],"moves":[[66,"right"]]}}
+            """))
+        }
+        ui.onNodeWithContentDescription("مهره 6 و 6").performClick()
+        ui.onNodeWithText("شروع زنجیره").performClick()
+        ui.runOnIdle {
+            val msg = requireNotNull(sent)
+            assertTrue(msg.getString("type") == "domino_action" && msg.getInt("tile") == 66 &&
+                msg.getString("side") == "right")
         }
     }
 

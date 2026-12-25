@@ -58,49 +58,7 @@ internal fun PasurScreen(controller: SegaAppController) {
     val options = remember(state, card) { pasurOptions(state, card) }
     val valid = options.any { it.size == take.size && it.containsAll(take) }
     val active = controller.canPlayHokm && me == turn && result == null && seconds > 0
-    var panel by rememberSaveable(room.id) { mutableStateOf("") }
-    BackHandler { panel = if (panel.isBlank()) "leave" else "" }
     fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
-    fun number(field: String, i: Int) = state.getJSONArray(field).getInt(i)
-    val toolbar: @Composable () -> Unit = {
-        TableToolbar("یازده") {
-            if (!room.isFull) TableAction(Icons.Rounded.PersonAdd, "دعوت از دوستان", {
-                controller.fetchFriends()
-                panel = "invite"
-            })
-            if (room.chatEnabled) TableAction(Icons.Rounded.Forum, "گفتگوی میز", { panel = "chat" })
-            if (room.voiceEnabled) TableAction(if (controller.isVoiceActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                "صحبت صوتی", { controller.toggleVoiceChat(!controller.isVoiceActive) }, controller.isVoiceActive)
-            TableAction(Icons.Rounded.MoreVert, "منوی یازده", { panel = "menu" })
-            TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", { panel = "leave" })
-        }
-    }
-    val profiles: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (i in listOf(1-me, me)) {
-                val slot = room.seats[i]
-                val playing = result == null && turn == i
-                Row(Modifier.fillMaxWidth().background(SegaColors.SurfacePrimary, SegaDimens.ShapeMd)
-                    .padding(5.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(42.dp).clickable(enabled = slot.isOccupied) {
-                        slot.userId?.let(controller::openUserProfile)
-                    }, contentAlignment = Alignment.Center) {
-                        TablePlayerAvatar(slot.copy(displayName = name(i)), 34.dp,
-                            if (i == me) SegaColors.SegaBlueGlow else brass, playing) {
-                            left.longValue.toFloat() / duration
-                        }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(name(i), style = SegaTypography.BodyBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("خاج ${number("clubs",i)}  •  سور ${number("sur",i)}", style = SegaTypography.Caption)
-                    }
-                    if (playing) Text("$seconds ثانیه", style = SegaTypography.Caption, color = brass)
-                    Text("${number("score",i)}/${room.targetScore}", style = SegaTypography.BodyBold)
-                }
-            }
-        }
-    }
     val action: @Composable () -> Unit = {
         SegaButton(when {
             !controller.canPlayHokm -> "در انتظار اتصال"
@@ -139,6 +97,61 @@ internal fun PasurScreen(controller: SegaAppController) {
             }
         }
     }
+    DuelTable(controller, room, state, left, duration, seconds, action, felt)
+}
+
+@Composable
+internal fun DuelTable(controller: SegaAppController, room: HokmRoomInfo, state: JSONObject,
+                       left: MutableLongState, duration: Long, seconds: Long,
+                       action: @Composable () -> Unit, felt: @Composable (Modifier) -> Unit) {
+    val me = controller.myHokmSeat
+    val turn = state.getInt("turn")
+    var panel by rememberSaveable(room.id) { mutableStateOf("") }
+    BackHandler { panel = if (panel.isBlank()) "leave" else "" }
+    fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
+    fun number(field: String, i: Int) = state.getJSONArray(field).getInt(i)
+    val toolbar: @Composable () -> Unit = {
+        TableToolbar(room.gameName) {
+            if (!room.isFull) TableAction(Icons.Rounded.PersonAdd, "دعوت از دوستان", {
+                controller.fetchFriends()
+                panel = "invite"
+            })
+            if (room.chatEnabled) TableAction(Icons.Rounded.Forum, "گفتگوی میز", { panel = "chat" })
+            if (room.voiceEnabled) TableAction(if (controller.isVoiceActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                "صحبت صوتی", { controller.toggleVoiceChat(!controller.isVoiceActive) }, controller.isVoiceActive)
+            TableAction(Icons.Rounded.MoreVert, "منوی ${room.gameName}", { panel = "menu" })
+            TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", { panel = "leave" })
+        }
+    }
+    val profiles: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (i in listOf(1-me, me)) {
+                val slot = room.seats[i]
+                val playing = state.isNull("result") && turn == i
+                Row(Modifier.fillMaxWidth().background(SegaColors.SurfacePrimary, SegaDimens.ShapeMd)
+                    .padding(5.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(42.dp).clickable(enabled = slot.isOccupied) {
+                        slot.userId?.let(controller::openUserProfile)
+                    }, contentAlignment = Alignment.Center) {
+                        TablePlayerAvatar(slot.copy(displayName = name(i)), 34.dp,
+                            if (i == me) SegaColors.SegaBlueGlow else brass, playing) {
+                            left.longValue.toFloat() / duration
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(name(i), style = SegaTypography.BodyBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (room.domino) {
+                            val count = if (i == me) state.getJSONArray("hand").length() else state.getInt("opponentCount")
+                            Text("$count مهره", style = SegaTypography.Caption)
+                        } else Text("خاج ${number("clubs",i)}  •  سور ${number("sur",i)}", style = SegaTypography.Caption)
+                    }
+                    if (playing) Text("$seconds ثانیه", style = SegaTypography.Caption, color = brass)
+                    Text("${number("score",i)}/${room.targetScore}", style = SegaTypography.BodyBold)
+                }
+            }
+        }
+    }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         BoxWithConstraints(Modifier.fillMaxSize().background(SegaColors.CanvasGradient).padding(6.dp)) {
             if (maxWidth > maxHeight) {
@@ -164,14 +177,20 @@ internal fun PasurScreen(controller: SegaAppController) {
         when (panel) {
             "invite" -> TableInviteDialog(controller, room) { panel = "" }
             "chat" -> HokmTableChatModal(controller) { panel = "" }
-            "leave" -> SegaModalDialog("از میز یازده خارج می‌شوید؟", onDismiss = { panel = "" }) {
+            "leave" -> SegaModalDialog("از میز ${room.gameName} خارج می‌شوید؟", onDismiss = { panel = "" }) {
                 SegaButton("ادامهٔ بازی", { panel = "" })
                 SegaOutlinedButton("ترک میز", controller::leaveHokmRoom)
             }
-            "menu" -> SegaModalDialog("راهنمای یازده", onDismiss = { panel = "" }) {
-                Text("با کارت خود و کارت‌های زمین مجموع ۱۱ بسازید. آس یک است. شاه و بی‌بی جفت هم‌رتبه را می‌گیرند. سرباز همهٔ کارت‌ها به‌جز شاه و بی‌بی را برمی‌دارد.")
-                Text("هر آس و سرباز ۱، دو خاج ۲، ده خشت ۳ و داشتن دست‌کم ۷ خاج ۷ امتیاز دارد.")
-                Text("خالی کردن زمین ۵ امتیاز دارد. سورهای دو نفر همدیگر را خنثی می‌کنند. با سرباز، در پخش آخر یا از امتیاز ۵۰ به بعد سور ندارید.")
+            "menu" -> SegaModalDialog("راهنمای ${room.gameName}", onDismiss = { panel = "" }) {
+                if (room.domino) {
+                    Text("هر نفر با ۷ مهره شروع می‌کند. در دور اول بزرگ‌ترین جفت و در نبود جفت، سنگین‌ترین مهره شروع می‌کند. دور بعد را برنده آغاز می‌کند.")
+                    Text("مهره‌ای هم‌عدد با سر یا ته زنجیره انتخاب کنید. اگر حرکتی ندارید، تا رسیدن به مهرهٔ مناسب از بانک بردارید. وقتی بانک خالی باشد نوبت را رد کنید.")
+                    Text("با تمام کردن مهره‌ها، مجموع نقطه‌های حریف را می‌گیرید. اگر بازی بسته شود، دست سبک‌تر اختلاف نقطه‌ها را می‌گیرد. سقف بازی ${room.targetScore} امتیاز است.")
+                } else {
+                    Text("با کارت خود و کارت‌های زمین مجموع ۱۱ بسازید. آس یک است. شاه و بی‌بی جفت هم‌رتبه را می‌گیرند. سرباز همهٔ کارت‌ها به‌جز شاه و بی‌بی را برمی‌دارد.")
+                    Text("هر آس و سرباز ۱، دو خاج ۲، ده خشت ۳ و داشتن دست‌کم ۷ خاج ۷ امتیاز دارد.")
+                    Text("خالی کردن زمین ۵ امتیاز دارد. سورهای دو نفر همدیگر را خنثی می‌کنند. با سرباز، در پخش آخر یا از امتیاز ۵۰ به بعد سور ندارید.")
+                }
                 Text("مهلت هر حرکت ۱۵ ثانیه است. پس از آن ربات حرکت می‌کند. امتیازها پایان هر دور محاسبه می‌شوند.")
                 if (!room.isFull) SegaOutlinedButton("اشتراک میز در باشگاه", {
                     controller.shareHokmRoomToPublicChat()

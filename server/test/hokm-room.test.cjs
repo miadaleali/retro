@@ -21,6 +21,7 @@ function club() {
       if (id === '../games/shelem') return require('../src/games/shelem');
       if (id === '../games/mench') return require('../src/games/mench');
       if (id === '../games/pasur') return require('../src/games/pasur');
+      if (id === '../games/domino') return require('../src/games/domino');
       if (id === '../games/dooz') return require('../src/games/dooz');
       if (id === 'ws') return { OPEN: 1 };
       if (id === '../models/User') return users;
@@ -624,8 +625,8 @@ test('Spades uses separate listings, compatible seats, private join and shared t
   assert.equal(room.spades, true);
   assert.equal(room.targetScore, 500);
   assert.equal(hub.getHokmRoomsList().length, 0);
-  assert.equal(hub.getHokmRoomsList(true).length, 0);
-  assert.equal(hub.getHokmRoomsList(false, true)[0].id, room.id);
+  assert.equal(hub.getHokmRoomsList("shelem").length, 0);
+  assert.equal(hub.getHokmRoomsList("spades")[0].id, room.id);
   const join = { roomId: room.id, preferredSeat: 2, password: 'table' };
   await guest.send('join_hokm_room', join);
   assert.equal(guest.last('hokm_room_joined'), undefined);
@@ -717,7 +718,7 @@ test('Mench seats share chat and state, reject stale turns and keep playing afte
   assert.equal(invitation.room.mench, true);
   assert.equal(invitation.password, join.password);
   assert.equal(hub.getHokmRoomsList().length, 0);
-  assert.equal(hub.getHokmRoomsList(false, false, true)[0].id, room.id);
+  assert.equal(hub.getHokmRoomsList("mench")[0].id, room.id);
   await guest.send('join_hokm_room', join);
   assert.equal(guest.last('hokm_room_joined'), undefined);
   hub.clients.get(guest.ws).supportsMench = true;
@@ -793,7 +794,7 @@ test('Pasur has exactly two seats, private hands, protected turns and a timed bo
   const join = {roomId:room.id, password:'private'};
   assert.equal(room.seats.length, 2);
   assert.equal(hub.getHokmRoomsList().length, 0);
-  assert.equal(hub.getHokmRoomsList(false,false,false,true).length, 1);
+  assert.equal(hub.getHokmRoomsList("pasur").length, 1);
   await a.send('switch_hokm_seat', {targetSeat:2});
   assert.equal(room.seats[0].userId, 'a');
   hub.notifyUser = (id,event) => hub.sendToUser(id,event);
@@ -893,4 +894,32 @@ for (const mode of ['classic','nine']) test('Dooz '+mode+': two seats, mode, cha
   assert.equal(g.version,3);
   await host.send('leave_hokm_room');
   assert.ok(room.duelTimer.cancelled);
+});
+
+test('Domino room isolates hands and rejects stale or out-of-turn packets', async () => {
+  const {hub,player} = club();
+  const host = player('host'), guest = player('guest');
+  for (const p of [host,guest]) hub.clients.get(p.ws).supportsDomino = true;
+  await host.send('create_hokm_room',{gameType:'domino',targetScore:50});
+  const room = [...hub.hokmRooms.values()][0];
+  assert.equal(room.seats.length,2);
+  await guest.send('join_hokm_room',{roomId:room.id});
+  await host.send('start_hokm_game');
+  const g = room.duelGame, timer = room.duelTimer;
+  assert.equal(g.target,50);
+  const players = [host,guest];
+  const actor = players[g.turn], other = players[1-g.turn];
+  const view = actor.last('domino_state').state;
+  assert.deepEqual(view.hand,g.hands[g.turn]);
+  assert.deepEqual(other.last('domino_state').state.moves,[]);
+  const [tile,side] = view.moves[0];
+  const action = {roomId:room.id,match:g.match,version:g.version,tile,side};
+  await other.send('domino_action',action);
+  await actor.send('dooz_action',action);
+  assert.equal(g.version,action.version);
+  await actor.send('domino_action',action);
+  await actor.send('domino_action',action);
+  timer.fn();
+  assert.equal(g.version,action.version+1);
+  assert.equal(other.last('domino_state').state.opponentCount,6);
 });
