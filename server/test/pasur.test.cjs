@@ -65,3 +65,19 @@ test('automated match preserves all 52 cards, six deals and score totals', () =>
   }
   assert.ok(g.score[g.winner] >= 62);
 });
+
+test('custom targets survive rounds and determine the winner instead of 62', () => {
+  for (const target of [31,62,81,100,999]) {
+    const g = P.start(0,target);
+    Object.assign(g,{deck:[],hands:[['10d'],[]],table:['Ah'],score:[target-4,0]});
+    assert.ok(P.play(g,'10d',['Ah']));
+    assert.equal(g.winner,0);
+    assert.equal(P.view(g,0).target,target);
+  }
+  const g = P.start(0,100);
+  Object.assign(g,{deck:[],hands:[['10d'],[]],table:['Ah'],score:[60,0]});
+  P.play(g,'10d',['Ah']);
+  assert.equal(g.winner,-1);
+  P.automatic(g);
+  assert.equal(g.target,100);
+});

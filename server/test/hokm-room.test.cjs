@@ -21,6 +21,7 @@ function club() {
       if (id === '../games/shelem') return require('../src/games/shelem');
       if (id === '../games/mench') return require('../src/games/mench');
       if (id === '../games/pasur') return require('../src/games/pasur');
+      if (id === '../games/dooz') return require('../src/games/dooz');
       if (id === 'ws') return { OPEN: 1 };
       if (id === '../models/User') return users;
       return {};
@@ -804,13 +805,13 @@ test('Pasur has exactly two seats, private hands, protected turns and a timed bo
   await c.send('join_hokm_room', join);
   assert.equal(c.last('hokm_room_joined'), undefined);
   await a.send('start_hokm_game');
-  const g = room.pasurGame;
+  const g = room.duelGame;
   const view = a.last('pasur_state').state;
   assert.deepEqual(view.hand, g.hands[0]);
   assert.deepEqual(b.last('pasur_state').state.hand, g.hands[1]);
   assert.ok(!view.deck && !view.hands && !view.piles);
   assert.equal(c.last('pasur_state'), undefined);
-  assert.ok(!hub.serializeHokmRoom(room).pasurGame);
+  assert.ok(!hub.serializeHokmRoom(room).duelGame);
   await b.send('hokm_table_chat', {text:'ready'});
   assert.equal(a.last('hokm_table_chat_message').message.text, 'ready');
   hub.relayVoice(hub.clients.get(a.ws), Buffer.alloc(1600), false);
@@ -818,7 +819,7 @@ test('Pasur has exactly two seats, private hands, protected turns and a timed bo
   assert.equal(c.last('voice_chunk'), undefined);
   const card = view.hand[0];
   const action = {roomId:room.id, match:view.match, version:view.version, card, take:view.choices[card][0]};
-  const timer = room.pasurTimer;
+  const timer = room.duelTimer;
   assert.equal(timer.ms, 15000);
   await b.send('pasur_action', action);
   assert.equal(g.version, view.version);
@@ -829,11 +830,67 @@ test('Pasur has exactly two seats, private hands, protected turns and a timed bo
   await b.send('join_hokm_room', join);
   assert.equal(b.last('pasur_state').state.version, g.version);
   await b.send('leave_hokm_room');
-  assert.equal(room.pasurTimer.ms, 1600);
-  room.pasurTimer.fn();
+  assert.equal(room.duelTimer.ms, 1600);
+  room.duelTimer.fn();
   assert.equal(g.turn, 0);
-  room.pasurTimer.fn();
+  room.duelTimer.fn();
   assert.equal(g.turn, 1);
   await a.send('leave_hokm_room');
-  assert.ok(room.pasurTimer.cancelled);
+  assert.ok(room.duelTimer.cancelled);
+});
+
+test('Pasur creation validates custom targets and keeps old clients at 62', async () => {
+  const { hub, player } = club();
+  const a = player('a');
+  hub.clients.get(a.ws).supportsPasur = true;
+  for (const pasurTarget of [0,-5,2.5,1000]) {
+    await a.send('create_hokm_room',{gameType:'pasur',pasurTarget});
+    assert.equal(hub.hokmRooms.size,0);
+  }
+  await a.send('create_hokm_room',{gameType:'pasur',targetScore:7});
+  assert.equal(a.last('hokm_room_joined').room.targetScore,62);
+  await a.send('create_hokm_room',{gameType:'pasur',pasurTarget:88});
+  assert.equal(a.last('hokm_room_joined').room.targetScore,88);
+  await a.send('start_hokm_game');
+  assert.equal(a.last('pasur_state').state.target,88);
+});
+
+for (const mode of ['classic','nine']) test('Dooz '+mode+': two seats, mode, chat, bot, timer and rejoin', async () => {
+  const { hub, player } = club();
+  const host = player('host'), guest = player('guest'), third = player('third');
+  for (const p of [host,guest,third]) hub.clients.get(p.ws).supportsDooz = true;
+  await host.send('create_hokm_room',{gameType:'dooz',mode,password:'secret'});
+  const room = [...hub.hokmRooms.values()][0];
+  const join = {roomId:room.id,password:'secret'};
+  assert.equal(room.seats.length,2);
+  assert.equal(hub.getHokmRoomsList().length,0);
+  assert.equal(host.last('hokm_room_joined').room.dooz,mode);
+  await guest.send('join_hokm_room',join);
+  await third.send('join_hokm_room',join);
+  assert.equal(third.last('hokm_room_joined'),undefined);
+  await guest.send('hokm_table_chat',{text:'ready'});
+  assert.equal(host.last('hokm_table_chat_message').message.text,'ready');
+  await host.send('start_hokm_game');
+  const g = room.duelGame;
+  const timer = room.duelTimer;
+  const action = {roomId:room.id,match:g.match,version:0,from:-1,to:0};
+  assert.equal(timer.ms,15000);
+  await guest.send('dooz_action',action);
+  await host.send('pasur_action',action);
+  assert.equal(g.version,0);
+  await host.send('dooz_action',action);
+  await host.send('dooz_action',action);
+  timer.fn();
+  assert.equal(g.version,1);
+  assert.equal(g.board[0],0);
+  await guest.send('join_hokm_room',join);
+  assert.equal(guest.last('dooz_state').state.version,1);
+  await guest.send('leave_hokm_room');
+  assert.equal(room.duelTimer.ms,1600);
+  room.duelTimer.fn();
+  assert.equal(g.version,2);
+  room.duelTimer.fn();
+  assert.equal(g.version,3);
+  await host.send('leave_hokm_room');
+  assert.ok(room.duelTimer.cancelled);
 });

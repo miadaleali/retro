@@ -96,7 +96,7 @@ internal fun PasurScreen(controller: SegaAppController) {
                         Text("خاج ${number("clubs",i)}  •  سور ${number("sur",i)}", style = SegaTypography.Caption)
                     }
                     if (playing) Text("$seconds ثانیه", style = SegaTypography.Caption, color = brass)
-                    Text("${number("score",i)}/۶۲", style = SegaTypography.BodyBold)
+                    Text("${number("score",i)}/${room.targetScore}", style = SegaTypography.BodyBold)
                 }
             }
         }

@@ -29,8 +29,8 @@ function round(g) {
   deal(g);
 }
 
-function start(opener) {
-  const g = { opener, match:randomUUID(), version:0, round:0, score:[0,0], winner:-1 };
+function start(opener, target = 62) {
+  const g = { target, opener, match:randomUUID(), version:0, round:0, score:[0,0], winner:-1 };
   round(g);
   return g;
 }
@@ -60,7 +60,7 @@ function finish(g) {
   g.table = [];
   g.result = g.piles.map((pile, i) => sum(pile) + (pile.filter(club).length >= 7 ? 7 : 0) + g.sur[i] * 5);
   g.score = g.score.map((n, i) => n + g.result[i]);
-  if (Math.max(...g.score) >= 62 && g.score[0] !== g.score[1]) g.winner = g.score[0] > g.score[1] ? 0 : 1;
+  if (Math.max(...g.score) >= g.target && g.score[0] !== g.score[1]) g.winner = g.score[0] > g.score[1] ? 0 : 1;
   g.opener = 1 - g.opener;
 }
 
@@ -108,7 +108,7 @@ function automatic(g) {
 function view(g, seat) {
   const { match, version, turn, table, score, sur, round, deal, result, winner, last } = g;
   const hand = g.hands[seat];
-  return { match, version, turn, table, score, sur, round, deal, result, winner, last, hand,
+  return { target:g.target, match, version, turn, table, score, sur, round, deal, result, winner, last, hand,
     clubs:g.piles.map(p => p.filter(club).length), opponentCount:g.hands[1-seat].length,
     choices:seat === turn && !result ? Object.fromEntries(hand.map(c => [c, choices(c, table)])) : {} };
 }

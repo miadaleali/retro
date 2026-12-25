@@ -108,6 +108,44 @@ class ConsoleUiTest {
         }
     }
 
+    @Test fun pasurRoomSupportsPresetsAndCustomPersianDigits() {
+        val c = ui.runOnUiThread { controller().apply { pasurLobby = true } }
+        ui.setContent { CreateHokmRoomDialog(c, onDismiss = {}) }
+        ui.onNodeWithText("۳۱").performClick()
+        ui.onNode(hasSetTextAction() and hasText("31")).performTextReplacement("۸۸")
+        ui.onNode(hasSetTextAction() and hasText("88")).assertExists()
+        ui.onNodeWithText("۱۰۰").performClick()
+        ui.onNode(hasSetTextAction() and hasText("100")).assertExists()
+    }
+
+    @Test fun doozLobbyOpensBothBoards() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent {
+            when {
+                c.currentScreen == AppScreen.HOKM_GAME -> DoozScreen(c)
+                c.doozLobby -> SocialTableLobby(c)
+                else -> ArcadeLibrary(c)
+            }
+        }
+        ui.onNodeWithText("دوز").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین دوز").assertIsDisplayed()
+        for (mode in listOf("classic","nine")) {
+            val count = if (mode == "classic") 9 else 24
+            ui.runOnIdle {
+                c.currentHokmRoom = HokmRoomInfo("HKT", "دوز", "local", dooz = mode,
+                    seats = listOf(HokmPlayerSlot(0, userId = "local"), HokmPlayerSlot(1)))
+                val board = List(count) { -1 }
+                c.receiveDoozState(org.json.JSONObject("""
+                    {"roomId":"HKT","remaining":15000,"duration":15000,"state":{
+                    "match":"$mode","mode":"$mode","version":0,"turn":0,"winner":-1,
+                    "stock":[9,9],"line":[],"capture":false,"board":$board,"actions":[[-1,0]]}}
+                """))
+            }
+            ui.onNodeWithContentDescription("خانه $count، خالی").assertIsDisplayed()
+            ui.onNodeWithContentDescription("گفتگوی میز").assertIsDisplayed()
+        }
+    }
+
     @Test fun pasurOpensTwoSeatLobbyAndShowsOnlyMyCards() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent {
