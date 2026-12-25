@@ -143,6 +143,11 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
     )
     val names = slots.map { it.displayName.orEmpty() }
     LaunchedEffect(game, mode) {
+        if (game.phase == NardPhase.WON && game.finished && (room == null || !controller.nardServerRules)) {
+            controller.matchResult = MatchResult("تخته‌نرد", if (mode == "pair") null else game.turn == seat,
+                "سفید ${game.score[0]}  ·  مشکی ${game.score[1]}",
+                if (mode == "pair") "${names[game.turn]} برنده شد" else null)
+        }
         if (room != null) return@LaunchedEffect
         val current = game
         if (current.phase == NardPhase.WON) {
@@ -210,7 +215,8 @@ internal fun BackgammonTable(controller: SegaAppController, room: GameRoom?, wid
     }
     val bear = moves.firstOrNull { it.from == selected && it.to == 25 }
     val hud: @Composable () -> Unit = {
-        Text(status, style = SegaTypography.BodyBold, maxLines = 2)
+        if (wide && room != null) TableStatus(controller, status, nard = true)
+        else Text(status, style = SegaTypography.BodyBold, maxLines = 2)
         Text("سفید ${game.score[0]} · مشکی ${game.score[1]}  /  ${game.target}", style = SegaTypography.BodyBold)
         Text(when {
             game.crawford && game.target > 1 -> "کرافورد · بدون دوبل"

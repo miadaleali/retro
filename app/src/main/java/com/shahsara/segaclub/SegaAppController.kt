@@ -167,6 +167,9 @@ class SegaAppController(context: Context) {
         if (!send(packet)) showToast("حرکت ارسال نشد. اتصال میز را بررسی کنید.")
     }
 
+    internal var matchResult by mutableStateOf<MatchResult?>(null)
+    var checkersLobby by mutableStateOf(false)
+    private var serverSupportsCheckers = false
     var doozLobby by mutableStateOf(false)
     private var serverSupportsDooz = false
     var savedDoozMode: String
@@ -192,7 +195,7 @@ class SegaAppController(context: Context) {
         val room = currentHokmRoom ?: return
         if (room.dooz == null || state !== doozState || state.optInt("turn") != myHokmSeat ||
             android.os.SystemClock.elapsedRealtime() >= doozDeadline) return
-        val packet = JSONObject().put("type", "dooz_action").put("roomId", room.id)
+        val packet = JSONObject().put("type", if (room.checkers) "checkers_action" else "dooz_action").put("roomId", room.id)
             .put("match", state.getString("match")).put("version", state.getInt("version"))
             .put("from", from).put("to", to)
         if (!send(packet)) showToast("حرکت ارسال نشد. اتصال میز را بررسی کنید.")
@@ -834,7 +837,7 @@ class SegaAppController(context: Context) {
         if (authToken.isBlank()) return
         socketSession = java.util.UUID.randomUUID().toString()
         val req = Request.Builder()
-            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&domino=1&dooz=1&pasur=1&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
+            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&domino=1&checkers=1&dooz=1&pasur=1&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
             .build()
 
         sessionNetwork = appContext.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork
@@ -982,7 +985,10 @@ class SegaAppController(context: Context) {
                 currentRoom?.takeIf { it.isNard }?.let { currentScreen=nardRoomScreen(it) }
                 if (currentScreen == AppScreen.IN_GAME && currentRoom?.status != "playing") currentScreen = AppScreen.ROOM_LOBBY
                 val notice = obj.optString("notice", "")
-                if (notice.isNotBlank()) showToast(notice)
+                if (currentRoom?.isNard == true && (obj.has("matchWinner") || obj.optBoolean("matchDraw"))) {
+                    val win = if (obj.optBoolean("matchDraw")) null else obj.optString("matchWinner") == currentUser?.id
+                    matchResult = MatchResult("تخته‌نرد", win, notice, if (win == null) "پایان توافقی" else null)
+                } else if (notice.isNotBlank()) showToast(notice)
             }
             "room_left" -> {
                 val soloRoom = soloAfterLeaving
@@ -1077,7 +1083,7 @@ class SegaAppController(context: Context) {
                 obj.optJSONObject("packet")?.let { onNardPacket?.invoke(it) }
             }
             "domino_state" -> receiveDominoState(obj)
-            "dooz_state" -> receiveDoozState(obj)
+            "checkers_state", "dooz_state" -> receiveDoozState(obj)
             "pasur_state" -> receivePasurState(obj)
             "mench_state" -> receiveMenchState(obj)
             "shelem_state" -> {
@@ -1224,6 +1230,10 @@ class SegaAppController(context: Context) {
             obj.optJSONArray("dominoRooms")?.let { tables ->
                 for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
             }
+            serverSupportsCheckers = obj.has("checkersRooms")
+            obj.optJSONArray("checkersRooms")?.let { tables ->
+                for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
+            }
             serverSupportsDooz = obj.has("doozRooms")
             obj.optJSONArray("doozRooms")?.let { tables ->
                 for (i in 0 until tables.length()) hokmRooms.add(parseHokmRoom(tables.getJSONObject(i)))
@@ -1258,7 +1268,7 @@ class SegaAppController(context: Context) {
 
     private fun parseHokmRoom(o: JSONObject): HokmRoomInfo {
         val sArr = o.optJSONArray("seats") ?: JSONArray()
-        val dooz = o.optString("dooz").takeIf { it == "classic" || it == "nine" }
+        val dooz = if (o.optBoolean("checkers")) "checkers" else o.optString("dooz").takeIf { it == "classic" || it == "nine" }
         val domino = o.optBoolean("domino")
         val seats = MutableList(if (domino || dooz != null || o.optBoolean("pasur")) 2 else 4) { HokmPlayerSlot(seatIndex = it) }
         for (i in 0 until sArr.length()) {
@@ -1306,6 +1316,10 @@ class SegaAppController(context: Context) {
             showToast("برای ساخت میز دومینو، سرور باشگاه باید به‌روز شود.")
             return
         }
+        if (checkersLobby && !serverSupportsCheckers) {
+            showToast("برای ساخت میز چکرز، سرور باشگاه باید به‌روز شود.")
+            return
+        }
         if (doozLobby && !serverSupportsDooz) {
             showToast("برای ساخت میز دوز، سرور باشگاه باید به‌روز شود.")
             return
@@ -1330,7 +1344,7 @@ class SegaAppController(context: Context) {
         else if (doozLobby) savedDoozMode = doozMode
         else if (pasurLobby) savedPasurTarget = targetScore
         else if (spadesLobby) savedSpadesTarget = targetScore
-        else if (!pasurLobby && !menchLobby && shelem == null) savedHokmHandCount = targetScore
+        else if (!checkersLobby && !pasurLobby && !menchLobby && shelem == null) savedHokmHandCount = targetScore
         savedHokmMinLevel = minLevel
         savedHokmIsPrivate = isPrivate
         savedHokmPassword = password
@@ -1341,6 +1355,7 @@ class SegaAppController(context: Context) {
         sendWsJson(JSONObject().apply {
             put("type", "create_hokm_room")
             if (dominoLobby) put("gameType", "domino")
+            if (checkersLobby) put("gameType", "checkers")
             if (doozLobby) put("gameType", "dooz").put("mode", doozMode)
             if (pasurLobby) put("gameType", "pasur").put("pasurTarget", targetScore)
             if (menchLobby) put("gameType", "mench")
@@ -1495,7 +1510,11 @@ class SegaAppController(context: Context) {
                 }) else add("پایان دست")
                 add("امتیاز کل · ما ${shelemNumber(scores.getInt(mine))} | حریف ${shelemNumber(scores.getInt(1-mine))}")
             }
-            showToast(message.joinToString(" "))
+            if (over) matchResult = MatchResult("شلم",
+                if (phase == "ended" || scores.getInt(0) == scores.getInt(1)) null
+                else scores.getInt(mine) > scores.getInt(1-mine), message.last(),
+                if (phase == "ended") "پایان با رأی بازیکنان" else null)
+            else showToast(message.joinToString(" "))
             lastShelemResult = resultKey
         }
         if (over) {
@@ -1641,7 +1660,8 @@ class SegaAppController(context: Context) {
 
     private fun selectCardLobby(room: HokmRoomInfo) {
         dominoLobby = room.domino
-        doozLobby = room.dooz != null
+        checkersLobby = room.checkers
+        doozLobby = room.dooz != null && !room.checkers
         pasurLobby = room.pasur
         menchLobby = room.mench
         spadesLobby = room.spades
@@ -1759,10 +1779,14 @@ class SegaAppController(context: Context) {
         }
     }
 
+    private val bubbleJobs = mutableMapOf<Int, kotlinx.coroutines.Job>()
+
     fun showHokmSeatBubble(seatIndex: Int, text: String) {
+        bubbleJobs[seatIndex]?.cancel()
         hokmSeatBubbles[seatIndex] = text
-        scope.launch {
-            kotlinx.coroutines.delay(3800)
+        bubbleJobs[seatIndex] = scope.launch {
+            kotlinx.coroutines.delay(if (text.length > 32) 6500L else 3800L)
+            bubbleJobs.remove(seatIndex)
             if (hokmSeatBubbles[seatIndex] == text) {
                 hokmSeatBubbles.remove(seatIndex)
             }
@@ -1790,6 +1814,15 @@ class SegaAppController(context: Context) {
 
     private fun scheduleHokmAutomatedSteps(state: HokmGameState) {
         hokmActionJob?.cancel()
+        // A vote can return the room to waiting before Compose draws the last hand.
+        if (state.phase == HokmPhase.GAME_OVER) state.gameResult?.let { result ->
+            val team = HokmGameState.teamFor(myHokmSeat)
+            val ended = result.winnerTeamIndex < 0
+            matchResult = MatchResult(currentHokmRoom?.gameName ?: "حکم",
+                if (ended) null else result.winnerTeamIndex == team,
+                "تیم شما ${result.finalScore.getOrNull(team) ?: 0}  ·  حریف ${result.finalScore.getOrNull(1-team) ?: 0}",
+                if (ended) "پایان با رأی بازیکنان" else null)
+        }
         val isDriver = myHokmSeat == state.adminSeatIndex
         if (!canPlayHokm || !isDriver) return
 

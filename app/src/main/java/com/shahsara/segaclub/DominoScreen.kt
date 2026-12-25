@@ -76,7 +76,6 @@ internal fun DominoScreen(controller: SegaAppController,
         HokmTable(modifier) {
             Column(Modifier.fillMaxSize().padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("دور ${state.getInt("round")}   •   بانک $bank مهره", color = Color.White, style = SegaTypography.BodyBold)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (result != null) {
                         val winner = result.getInt("winner")

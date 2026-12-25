@@ -73,8 +73,6 @@ internal fun PasurScreen(controller: SegaAppController) {
     val felt: @Composable (Modifier) -> Unit = { modifier ->
         HokmTable(modifier) {
             Column(Modifier.fillMaxSize().padding(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("دور ${state.getInt("round")}  •  پخش ${state.getInt("deal")} از ۶  •  حریف ${state.getInt("opponentCount")} کارت",
-                    style = SegaTypography.Caption, color = Color.White)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (result != null) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -106,6 +104,19 @@ internal fun DuelTable(controller: SegaAppController, room: HokmRoomInfo, state:
                        action: @Composable () -> Unit, felt: @Composable (Modifier) -> Unit) {
     val me = controller.myHokmSeat
     val turn = state.getInt("turn")
+    val winner = state.getInt("winner")
+    LaunchedEffect(winner) {
+        if (winner >= 0) {
+            val score = state.getJSONArray("score")
+            controller.matchResult = MatchResult(room.gameName, if (winner == 2) null else winner == me,
+                "شما ${score.getInt(me)}  ·  حریف ${score.getInt(1-me)}")
+        }
+    }
+    val status: @Composable () -> Unit = {
+        val label = if (room.domino) "دور ${state.getInt("round")}  ·  بانک ${state.getInt("bankCount")} مهره"
+            else "دور ${state.getInt("round")}  ·  پخش ${state.getInt("deal")} از ۶  ·  حریف ${state.getInt("opponentCount")} کارت"
+        TableStatus(controller, label)
+    }
     var panel by rememberSaveable(room.id) { mutableStateOf("") }
     BackHandler { panel = if (panel.isBlank()) "leave" else "" }
     fun name(i: Int) = if (i == me) "شما" else room.seats[i].displayName?.ifBlank { "ربات" } ?: "ربات"
@@ -160,6 +171,7 @@ internal fun DuelTable(controller: SegaAppController, room: HokmRoomInfo, state:
                     felt(Modifier.weight(1f).fillMaxHeight())
                     Column(Modifier.width(rail).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         toolbar()
+                        status()
                         profiles()
                         action()
                     }
@@ -169,6 +181,7 @@ internal fun DuelTable(controller: SegaAppController, room: HokmRoomInfo, state:
                     toolbar()
                     profiles()
                     felt(Modifier.weight(1f).fillMaxWidth())
+                    status()
                     action()
                     if (room.chatEnabled) HokmGameChatBar(controller)
                 }

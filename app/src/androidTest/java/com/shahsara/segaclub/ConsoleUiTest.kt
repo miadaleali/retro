@@ -162,6 +162,62 @@ class ConsoleUiTest {
         }
     }
 
+    @Test fun checkersMoveIncomingMessageAndResult() {
+        val c = ui.runOnUiThread { controller() }
+        var sent: org.json.JSONObject? = null
+        ui.setContent {
+            when {
+                c.currentScreen == AppScreen.HOKM_GAME -> DoozScreen(c) { sent = it; true }
+                c.checkersLobby -> SocialTableLobby(c)
+                else -> ArcadeLibrary(c)
+            }
+            MatchResultDialog(c)
+        }
+        ui.onNodeWithText("چکرز").performScrollTo().performClick()
+        ui.onNodeWithText("میزهای آنلاین چکرز").assertIsDisplayed()
+        ui.runOnIdle {
+            c.currentHokmRoom = HokmRoomInfo("CHK", "چکرز", "local", dooz = "checkers",
+                seats = listOf(HokmPlayerSlot(0, userId = "local"), HokmPlayerSlot(1, userId = "peer")))
+            val board = MutableList(64) { -1 }
+            board[40] = 0
+            board[33] = 1
+            c.receiveDoozState(org.json.JSONObject("""
+                {"roomId":"CHK","remaining":15000,"state":{"mode":"checkers","match":"demo","version":0,
+                "turn":0,"winner":-1,"board":$board,"actions":[[40,26]],"capture":true}}
+            """))
+        }
+        ui.onNodeWithContentDescription("خانه 41، خودی").performTouchInput { click() }
+        ui.onNodeWithContentDescription("خانه 27، خالی").performTouchInput { click() }
+        ui.runOnIdle {
+            val msg = requireNotNull(sent)
+            assertTrue(msg.getString("type") == "checkers_action" && msg.getInt("from")==40 && msg.getInt("to")==26)
+            c.hokmTableChat.add(ChatMessage("1","peer","کیان",text="آفرین",controller=1))
+            c.showHokmSeatBubble(1,"آفرین")
+        }
+        ui.onNodeWithText("کیان  •  آفرین").assertIsDisplayed()
+        ui.runOnIdle {
+            val end = org.json.JSONObject(c.doozState.toString()).put("winner",0).put("version",1)
+                .put("turn",1).put("actions",org.json.JSONArray())
+            end.getJSONArray("board").put(40,-1).put(33,-1).put(26,0)
+            c.receiveDoozState(org.json.JSONObject().put("roomId","CHK").put("state",end))
+        }
+        ui.onNodeWithText("پیروز شدید!").assertIsDisplayed()
+        ui.onNodeWithText("باشه").performClick()
+        ui.onNodeWithText("پیروز شدید!").assertDoesNotExist()
+    }
+
+    @Test fun lossAndDrawUseDistinctDismissibleResults() {
+        val c = ui.runOnUiThread { controller() }
+        ui.setContent { MatchResultDialog(c) }
+        ui.runOnIdle { c.matchResult = MatchResult("دومینو", false, "حریف ۱۰۰") }
+        ui.onNodeWithText("این بار باختید").assertIsDisplayed()
+        ui.onNodeWithText("باشه").performClick()
+        ui.runOnIdle { c.matchResult = MatchResult("دوز", null, "سه‌درسه") }
+        ui.onNodeWithText("بازی مساوی شد").assertIsDisplayed()
+        ui.onNodeWithText("باشه").performClick()
+        ui.runOnIdle { assertTrue(c.matchResult == null) }
+    }
+
     @Test fun dominoOpeningMove() {
         val c = ui.runOnUiThread { controller() }
         var sent: org.json.JSONObject? = null

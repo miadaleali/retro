@@ -56,14 +56,15 @@ internal fun DoozScreen(controller: SegaAppController,
     val game = controller.doozState ?: return
     val me = controller.myHokmSeat
     if (room.dooz == null || room.seats.size != 2 || me !in 0..1) return
+    val checkers = room.checkers
     val nine = room.dooz == "nine"
     val turn = game.getInt("turn")
     val winner = game.getInt("winner")
     val version = game.getInt("version")
     val capture = game.getBoolean("capture")
-    val stock = game.getJSONArray("stock").values()
+    val stock = if (nine) game.getJSONArray("stock").values() else emptyList()
     val board = game.getJSONArray("board").values()
-    val line = game.getJSONArray("line").values()
+    val line = game.optJSONArray("line")?.values().orEmpty()
     val actions = remember(game) {
         val moves = game.getJSONArray("actions")
         List(moves.length()) { moves.getJSONArray(it).values() }
@@ -78,8 +79,18 @@ internal fun DoozScreen(controller: SegaAppController,
         }
     }
     val seconds by remember(left) { derivedStateOf { (left.longValue + 999) / 1000 } }
-    var selected by rememberSaveable(game.getString("match"), version) { mutableIntStateOf(-1) }
+    var selected by rememberSaveable(game.getString("match"), version) { mutableIntStateOf(game.optInt("forced",-1)) }
     var panel by rememberSaveable(room.id) { mutableStateOf("") }
+    LaunchedEffect(game.getString("match"), winner) {
+        if (winner >= 0) controller.matchResult = MatchResult(room.gameName,
+            if (winner == 2) null else winner == me, when {
+                winner == 2 -> "هر دو بازیکن مساوی شدند"
+                checkers -> "مهره‌های باقی‌مانده  ·  شما ${board.count { it%2 == me }}  ·  حریف ${board.count { it%2 == 1-me }}"
+                nine -> "دوز ۹ مهره‌ای"
+                winner == 0 -> "سه ضربدر در یک ردیف"
+                else -> "سه دایره در یک ردیف"
+            })
+    }
     val active = me == turn && winner < 0 && seconds > 0
     val origins = if (active) actions.map { it[0] }.filter { it >= 0 }.toSet() else emptySet()
     val targets = if (active) actions.filter { it[0] == selected }.map { it[1] }.toSet() else emptySet()
@@ -87,7 +98,7 @@ internal fun DoozScreen(controller: SegaAppController,
     val choose: (Int) -> Unit = { i ->
         when {
             i in targets -> controller.playDooz(game, selected, i, send)
-            i in origins -> selected = if (selected == i) -1 else i
+            i in origins -> selected = if (selected == i && game.optInt("forced",-1) < 0) -1 else i
             else -> Unit
         }
     }
@@ -97,7 +108,7 @@ internal fun DoozScreen(controller: SegaAppController,
         else -> panel = "leave"
     } }
     val toolbar: @Composable () -> Unit = {
-        TableToolbar("دوز") {
+        TableToolbar(room.gameName) {
             if (!room.isFull) TableAction(Icons.Rounded.PersonAdd, "دعوت از دوستان", {
                 controller.fetchFriends()
                 panel = "invite"
@@ -105,7 +116,7 @@ internal fun DoozScreen(controller: SegaAppController,
             if (room.chatEnabled) TableAction(Icons.Rounded.Forum, "گفتگوی میز", { panel = "chat" })
             if (room.voiceEnabled) TableAction(if (controller.isVoiceActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
                 "صحبت صوتی", { controller.toggleVoiceChat(!controller.isVoiceActive) }, controller.isVoiceActive)
-            TableAction(Icons.Rounded.MoreVert, "منوی دوز", { panel = "menu" })
+            TableAction(Icons.Rounded.MoreVert, "منوی ${room.gameName}", { panel = "menu" })
             TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", { panel = "leave" })
         }
     }
@@ -113,7 +124,7 @@ internal fun DoozScreen(controller: SegaAppController,
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             for (i in listOf(1-me, me)) {
                 val slot = room.seats[i]
-                val color = if (i == 0) jade else amber
+                val color = if (checkers) (if (i == 0) Color(0xFFFFEDC1) else Color(0xFFFF6872)) else if (i == 0) jade else amber
                 val playing = winner < 0 && turn == i
                 Row(Modifier.fillMaxWidth().background(felt, SegaDimens.ShapeMd)
                     .border(1.dp, color.copy(alpha = if (playing) .9f else .24f), SegaDimens.ShapeMd)
@@ -129,26 +140,34 @@ internal fun DoozScreen(controller: SegaAppController,
                     Column(Modifier.weight(1f)) {
                         Text(name(i), color = Color.White, style = SegaTypography.BodyBold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
-                        Text(if (nine) "ذخیره ${stock[i]}  •  روی میز ${board.count { it == i }}"
+                        Text(if (checkers) "${board.count { it%2 == i }} مهره · ${board.count { it == i+2 }} شاه"
+                            else if (nine) "ذخیره ${stock[i]}  •  روی میز ${board.count { it == i }}"
                             else if (i == 0) "ضربدر  ×" else "دایره  ○", color = color, style = SegaTypography.Caption)
                     }
                     if (playing) Text("$seconds ثانیه", color = gold, style = SegaTypography.Caption)
                 }
             }
-            Text(when {
-                winner == 2 -> "بازی مساوی شد"
-                winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)}"
-                turn != me -> if (capture) "حریف یک مهره برمی‌دارد" else "نوبت ${name(turn)}"
-                capture -> "دوز ساختید! یک مهرهٔ حریف را بردارید"
-                !nine || stock[turn] > 0 -> "یک جای خالی را انتخاب کنید"
-                selected >= 0 -> "مقصد روشن را انتخاب کنید"
-                board.count { it == me } == 3 -> "پرش آزاد • یک مهره انتخاب کنید"
-                else -> "یکی از مهره‌های خود را انتخاب کنید"
-            }, style = SegaTypography.BodyBold)
         }
     }
+    val status: @Composable () -> Unit = {
+        TableStatus(controller, when {
+            winner == 2 -> "بازی مساوی شد"
+            winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)}"
+            turn != me -> if (capture && !checkers) "حریف یک مهره برمی‌دارد" else "نوبت ${name(turn)}"
+            checkers && game.optInt("forced",-1) >= 0 -> "با همین مهره پرش را ادامه دهید"
+            checkers && capture -> "زدن اجباری است · مهرهٔ روشن را انتخاب کنید"
+            checkers && selected >= 0 -> "مقصد طلایی را انتخاب کنید"
+            checkers -> "نوبت شماست · یک مهره انتخاب کنید"
+            capture -> "دوز ساختید! یک مهرهٔ حریف را بردارید"
+            !nine || stock[turn] > 0 -> "یک جای خالی را انتخاب کنید"
+            selected >= 0 -> "مقصد روشن را انتخاب کنید"
+            board.count { it == me } == 3 -> "پرش آزاد • یک مهره انتخاب کنید"
+            else -> "یکی از مهره‌های خود را انتخاب کنید"
+        })
+    }
     val surface: @Composable () -> Unit = {
-        DoozBoard(nine, board, line, selected, origins, targets, capture, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
+        if (checkers) CheckersBoard(board, me, selected, origins, targets, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
+        else DoozBoard(nine, board, line, selected, origins, targets, capture, game.optJSONObject("last")?.optInt("to") ?: -1, choose)
     }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         BoxWithConstraints(Modifier.fillMaxSize().background(SegaColors.CanvasGradient).nardRoomLight().padding(6.dp)) {
@@ -158,6 +177,7 @@ internal fun DoozScreen(controller: SegaAppController,
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { surface() }
                     Column(Modifier.width(rail).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         toolbar()
+                        status()
                         players()
                     }
                 }
@@ -166,6 +186,7 @@ internal fun DoozScreen(controller: SegaAppController,
                     toolbar()
                     players()
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { surface() }
+                    status()
                     if (room.chatEnabled) HokmGameChatBar(controller)
                 }
             }
@@ -173,8 +194,12 @@ internal fun DoozScreen(controller: SegaAppController,
         when (panel) {
             "invite" -> TableInviteDialog(controller, room) { panel = "" }
             "chat" -> HokmTableChatModal(controller) { panel = "" }
-            "menu" -> SegaModalDialog("دوز ${room.targetLabel}", onDismiss = { panel = "" }) {
-                if (nine) {
+            "menu" -> SegaModalDialog("${room.gameName} ${room.targetLabel}", onDismiss = { panel = "" }) {
+                if (checkers) {
+                    Text("مهره‌ها روی خانه‌های تیره یک خانه مورب به جلو می‌روند. اگر امکان زدن باشد باید از روی مهرهٔ حریف بپرید و پرش‌های همان مهره را ادامه دهید.")
+                    Text("رسیدن به ردیف آخر نوبت را تمام می‌کند. شاه می‌تواند به عقب هم حرکت کند. با گرفتن همهٔ مهره‌ها یا بستن راه حریف برنده می‌شوید.")
+                    Text("تکرار سه‌بارهٔ وضعیت یا ۸۰ نوبت بدون زدن یا حرکت مهرهٔ عادی مساوی است.")
+                } else if (nine) {
                     Text("هر نفر ۹ مهره می‌گذارد. با ساختن یک ردیف سه‌تایی روی خطوط، مهره‌ای از حریف بردارید. مهره‌های داخل دوز محافظت می‌شوند مگر همهٔ مهره‌ها در دوز باشند.")
                     Text("بعد از چیدن مهره‌ها فقط به نقطهٔ خالی مجاور حرکت کنید. با سه مهره به هر جای خالی بپرید. کمتر از سه مهره یا نداشتن حرکت یعنی باخت.")
                     Text("تکرار سه‌بارهٔ وضعیت یا ۱۰۰ حرکت بدون زدن مهره مساوی است.")

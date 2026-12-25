@@ -21,6 +21,7 @@ function club() {
       if (id === '../games/shelem') return require('../src/games/shelem');
       if (id === '../games/mench') return require('../src/games/mench');
       if (id === '../games/pasur') return require('../src/games/pasur');
+      if (id === '../games/checkers') return require('../src/games/checkers');
       if (id === '../games/domino') return require('../src/games/domino');
       if (id === '../games/dooz') return require('../src/games/dooz');
       if (id === 'ws') return { OPEN: 1 };
@@ -922,4 +923,33 @@ test('Domino room isolates hands and rejects stale or out-of-turn packets', asyn
   timer.fn();
   assert.equal(g.version,action.version+1);
   assert.equal(other.last('domino_state').state.opponentCount,6);
+});
+
+test('Checkers lobby, chat, input, timeout and reconnection', async () => {
+  const {hub,player} = club();
+  const host = player('host'), guest = player('guest');
+  hub.clients.get(host.ws).supportsCheckers = true;
+  await host.send('create_hokm_room',{gameType:'checkers'});
+  const room = [...hub.hokmRooms.values()][0];
+  assert.equal(room.seats.length,2);
+  assert.equal(hub.getHokmRoomsList('checkers').length,1);
+  assert.equal(hub.getHokmRoomsList('dooz').length,0);
+  await guest.send('join_hokm_room',{roomId:room.id});
+  assert.equal(guest.last('hokm_room_joined'),undefined);
+  hub.clients.get(guest.ws).supportsCheckers = true;
+  await guest.send('join_hokm_room',{roomId:room.id});
+  await host.send('start_hokm_game');
+  await guest.send('hokm_table_chat',{text:'سلام'});
+  assert.equal(host.last('hokm_table_chat_message').message.controller,1);
+  const g = room.duelGame;
+  const action = {roomId:room.id,match:g.match,version:0,from:40,to:33};
+  await guest.send('checkers_action',action);
+  await host.send('dooz_action',action);
+  assert.equal(g.version,0);
+  await host.send('checkers_action',action);
+  assert.equal(guest.last('checkers_state').state.board[33],0);
+  room.duelTimer.fn();
+  assert.equal(g.version,2);
+  await guest.send('join_hokm_room',{roomId:room.id});
+  assert.equal(guest.last('checkers_state').state.version,2);
 });

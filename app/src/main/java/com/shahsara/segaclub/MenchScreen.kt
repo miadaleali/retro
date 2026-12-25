@@ -115,12 +115,16 @@ internal fun MenchScreen(controller: SegaAppController) {
             TableAction(Icons.AutoMirrored.Filled.ExitToApp, "ترک میز", { panel = "leave" })
         }
     }
+    LaunchedEffect(winner) {
+        if (winner >= 0) controller.matchResult = MatchResult("منچ", winner == me,
+            "${name(winner)} هر چهار مهرهٔ ${menchNames[winner]} را به خانه رساند")
+    }
     val controls: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(when {
+            TableStatus(controller, when {
                 winner >= 0 -> "🏆 برندهٔ بازی • ${name(winner)} (${menchNames[winner]})"
                 else -> "نوبت ${name(turn)} • ${menchNames[turn]} • $seconds ثانیه"
-            }, style = SegaTypography.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            })
             if (winner < 0) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center) {
