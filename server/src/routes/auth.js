@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const bcrypt = require('bcryptjs');
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID } = require('node:crypto');
 const User = require('../models/User');
 const { requireAuth, signToken } = require('../middleware/auth');
 const { sendVerificationEmail } = require('../config/mailer');
@@ -39,7 +39,7 @@ router.post('/register', async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const emailVerifyToken = uuidv4();
+    const emailVerifyToken = randomUUID();
     const otpCode = generateOtp();
 
     const user = await User.create({
@@ -147,7 +147,7 @@ router.post('/verify-otp', requireAuth, async (req, res) => {
 // POST /sega-api/auth/resend-verification
 router.post('/resend-verification', requireAuth, async (req, res) => {
   try {
-    const token = uuidv4();
+    const token = randomUUID();
     const otpCode = generateOtp();
     req.user.emailVerifyToken = token;
     req.user.otpCode = otpCode;

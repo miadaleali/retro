@@ -41,10 +41,15 @@ jobs:
             echo "::warning::Review npm-audit.json before any deployment"
           }
           npm sbom --sbom-format cyclonedx > ../server-sbom.json
+          jq -e '(.metadata.vulnerabilities | .critical + .high) == 0' ../npm-audit.json
       - name: تست سرور و بازی شبکه‌ای
         if: always()
         run: |
           set -o pipefail
+          db=$(docker run --rm -d -p 127.0.0.1::27017 mongo:8.0)
+          trap 'docker stop "$db" >/dev/null' EXIT
+          export CI_MONGO_PORT=$(docker port "$db" 27017/tcp | cut -d: -f2)
+          [[ "$CI_MONGO_PORT" =~ ^[0-9]+$ ]]
           node --test server/test/*.test.cjs tools/sega/netplay.test.cjs | tee node-tests.tap
       - uses: actions/upload-artifact@v4
         if: always()

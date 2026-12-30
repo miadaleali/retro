@@ -38,3 +38,30 @@ test('local HTTP identity and session lifecycle', async t => {
   assert.equal((await me(token)).status,401);
   assert.equal((await me(signToken(String(account._id),account.sessionVersion))).status,200);
 });
+
+test('Firebase messaging API is available without contacting FCM', async t => {
+  const {initializeApp,deleteApp} = require('firebase-admin/app');
+  const {getMessaging} = require('firebase-admin/messaging');
+  const app = initializeApp({projectId:'demo-fixture'},'fixture');
+  t.after(()=>deleteApp(app));
+  assert.equal(typeof getMessaging(app).sendEachForMulticast,'function');
+});
+
+test('isolated MongoDB persists versioned sessions and unique identities', {
+  skip: process.env.GITHUB_ACTIONS !== 'true' || !process.env.CI_MONGO_PORT
+}, async t => {
+  const mongoose = require('mongoose');
+  const port = Number(process.env.CI_MONGO_PORT);
+  assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+  t.after(()=>mongoose.disconnect());
+  await mongoose.connect('mongodb://127.0.0.1:'+port+'/ci_'+randomUUID(),{serverSelectionTimeoutMS:30000});
+  await User.init();
+  const data = {username:'fixture',displayName:'Fixture',email:'fixture@example.org'};
+  const user = await User.create(data);
+  assert.equal(user.sessionVersion,0);
+  await assert.rejects(User.create(data),{code:11000});
+  const update = () => User.updateOne({_id:user._id,sessionVersion:0},{$inc:{sessionVersion:1}});
+  const results = await Promise.all([update(),update()]);
+  assert.equal(results.reduce((n,r)=>n+r.modifiedCount,0),1);
+  assert.equal((await User.findById(user._id)).sessionVersion,1);
+});
