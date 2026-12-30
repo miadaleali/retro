@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
-import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.view.SurfaceView
@@ -206,18 +205,28 @@ fun SegaGameplayScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                                 setBackgroundColor(android.graphics.Color.BLACK)
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                settings.javaScriptCanOpenWindowsAutomatically = false
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
-                                        Log.d("WebViewConsole", "${message?.message()} -- line ${message?.lineNumber()}")
                                         return true
                                     }
                                 }
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) = true
                                     override fun shouldInterceptRequest(view: WebView, request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? {
+                                        val uri = request.url
+                                        if (uri.scheme != "https" || uri.port !in listOf(-1,443) ||
+                                            (uri.host != "shahsara.com" && !(uri.host == "cdn.emulatorjs.org" &&
+                                                uri.path.orEmpty().startsWith("/4.2.3/data/")))) {
+                                            return android.webkit.WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),null)
+                                        }
                                         val path = "/sega-api/roms/${room.game.id}.md"
                                         if (request.url.host != "shahsara.com" || request.url.path != path) return null
                                         return try {
@@ -242,6 +251,7 @@ fun SegaGameplayScreen(
 
                                     @JavascriptInterface
                                     fun onManualSaveState(slot: Int, data: String) {
+                                        if (!live.get() || slot !in 1..3 || data.length !in 1..(6*1024*1024)) return
                                         post {
                                             if (live.get()) {
                                                 controller.saveGameStateSlot(room.game.id, slot, data)

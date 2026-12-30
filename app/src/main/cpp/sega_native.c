@@ -107,6 +107,7 @@ static bool environment(unsigned cmd, void *data) {
 }
 static void video(const void *src,unsigned w,unsigned h,size_t pitch) {
     if (!present || !window || !src || !w || !h) return;
+    if (w>4096 || h>4096 || pitch<w*(format==1?4u:2u) || pitch>1048576u) return;
     if ((int)w!=width || (int)h!=height) {
         if (ANativeWindow_setBuffersGeometry(window,w,h,WINDOW_FORMAT_RGB_565)!=0) return;
         width=w; height=h;
@@ -132,6 +133,7 @@ static void video(const void *src,unsigned w,unsigned h,size_t pitch) {
     ANativeWindow_unlockAndPost(window);
 }
 static size_t audio_batch(const int16_t *src,size_t frames) {
+    if (!src || !frames) return 0;
     size_t max=(sizeof(pcm)/sizeof(*pcm)-samples)/2;
     size_t take=frames<max?frames:max;
     memcpy(pcm+samples,src,take*2*sizeof(*pcm)); samples+=take*2;
@@ -147,7 +149,9 @@ static int16_t input(unsigned port,unsigned device,unsigned index,unsigned id) {
 }
 #define JNI(name) Java_com_shahsara_segaclub_SegaCore_##name
 JNIEXPORT jdoubleArray JNICALL JNI(open)(JNIEnv *e,jobject self,jstring filename,jstring path,jint console,jbyteArray bytes) {
-    if (loaded) return NULL;
+    if (loaded || !filename || !path || !bytes) return NULL;
+    jsize input_size=(*e)->GetArrayLength(e,bytes);
+    if (input_size<=0 || input_size>16*1024*1024) return NULL;
     const char *s=(*e)->GetStringUTFChars(e,path,NULL);
     if (!s) return NULL;
     directory=strdup(s);
@@ -163,10 +167,11 @@ JNIEXPORT jdoubleArray JNICALL JNI(open)(JNIEnv *e,jobject self,jstring filename
     api.get_system_info(&sys);
     size_t rom_size=0;
     if (!sys.fullpath) {
-        rom_size=(*e)->GetArrayLength(e,bytes);
+        rom_size=(size_t)input_size;
         rom_data=malloc(rom_size);
         if (!rom_data) { release_library(); free(rom_path); free(directory); return NULL; }
         (*e)->GetByteArrayRegion(e,bytes,0,rom_size,rom_data);
+        if ((*e)->ExceptionCheck(e)) { release_library(); free(rom_path); free(directory); return NULL; }
     }
     format=0; pads[0]=pads[1]=0; present=false;
     api.set_environment(environment); api.set_video_refresh(video);
@@ -196,6 +201,7 @@ JNIEXPORT jint JNICALL JNI(step)(JNIEnv *e,jobject self,jint a,jint b,jshortArra
     return (jint)samples;
 }
 JNIEXPORT jlong JNICALL JNI(checksum)(JNIEnv *e,jobject self) {
+    if (!loaded) return -1;
     const uint8_t *p=api.get_memory_data(2);
     size_t size=api.get_memory_size(2);
     if (!p || !size) return -1;
@@ -204,8 +210,9 @@ JNIEXPORT jlong JNICALL JNI(checksum)(JNIEnv *e,jobject self) {
     return h;
 }
 JNIEXPORT jbyteArray JNICALL JNI(save)(JNIEnv *e,jobject self) {
+    if (!loaded) return NULL;
     size_t n=api.serialize_size();
-    if (!loaded || !n || n>4194304) return NULL;
+    if (!n || n>4194304) return NULL;
     void *p=malloc(n); jbyteArray result=NULL;
     if (p && api.serialize(p,n)) {
         result=(*e)->NewByteArray(e,n);
@@ -214,8 +221,9 @@ JNIEXPORT jbyteArray JNICALL JNI(save)(JNIEnv *e,jobject self) {
     free(p); return result;
 }
 JNIEXPORT jboolean JNICALL JNI(load)(JNIEnv *e,jobject self,jbyteArray state) {
+    if (!loaded || !state) return false;
     jsize n=(*e)->GetArrayLength(e,state);
-    if (!loaded || (size_t)n!=api.serialize_size()) return false;
+    if (n<=0 || n>4194304 || (size_t)n!=api.serialize_size()) return false;
     jbyte *p=(*e)->GetByteArrayElements(e,state,NULL);
     if (!p) return false;
     bool ok=api.unserialize(p,n);

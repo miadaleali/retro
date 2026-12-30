@@ -27,11 +27,33 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      - name: Build and analyze ARM64 JNI bridge
+        run: bash scripts/ci-native.sh
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: تست سرور و بازی شبکه‌ای
-        run: node --test server/test/*.test.cjs tools/sega/netplay.test.cjs
+        run: |
+          set -o pipefail
+          node --test server/test/*.test.cjs tools/sega/netplay.test.cjs | tee node-tests.tap
+      - name: Verify server lockfile and dependency audit
+        working-directory: server
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm audit --omit=dev --json > ../npm-audit.json || {
+            jq -e '.metadata.vulnerabilities' ../npm-audit.json > /dev/null
+            echo "::warning::Review npm-audit.json before any deployment"
+          }
+          npm sbom --sbom-format cyclonedx > ../server-sbom.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            npm-audit.json
+            node-tests.tap
+            server-sbom.json
+          retention-days: 7
       - name: بارگذاری کلید ثابت آزمایشی
         env:
           SIGNING: ${{ secrets.RETRO_DEBUG_SIGNING }}
@@ -68,8 +90,8 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-      - name: ذخیره گزارش تست‌های ناموفق
-        if: failure()
+      - name: ذخیره گزارش تست‌ها
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: reports-${{ github.run_id }}-${{ github.run_attempt }}

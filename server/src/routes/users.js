@@ -3,29 +3,44 @@ const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const { requireAuth } = require('../middleware/auth');
 
+router.param('id', (req,res,next,id) => {
+  if (!/^[0-9a-f]{24}$/i.test(id)) return res.sendStatus(400);
+  req.params.id = id.toLowerCase();
+  next();
+});
+
+function blocked(a,b) {
+  return a.blockedUsers.some(id => String(id) === String(b._id)) ||
+    b.blockedUsers.some(id => String(id) === String(a._id));
+}
+
 // POST /sega-api/users/profile/change-password
 router.post('/profile/change-password', requireAuth, async (req, res) => {
   try {
     const me = req.user;
     const { currentPassword, newPassword } = req.body || {};
 
-    if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length < 4) {
-      return res.status(400).json({ message: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد' });
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length < 8 || Buffer.byteLength(newPassword.trim()) > 72) {
+      return res.status(400).json({ message: 'رمز عبور جدید باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد' });
     }
 
-    if (me.passwordHash && currentPassword && typeof currentPassword === 'string' && currentPassword.trim().length > 0) {
+    if (me.passwordHash) {
+      if (typeof currentPassword !== 'string' || !currentPassword) return res.sendStatus(403);
       const match = await me.comparePassword(currentPassword);
       if (!match) {
         return res.status(400).json({ message: 'رمز عبور فعلی واردشده صحیح نیست' });
       }
     }
 
-    me.passwordHash = await bcrypt.hash(newPassword.trim(), 10);
-    await me.save();
-
+    const passwordHash = await bcrypt.hash(newPassword.trim(), 10);
+    const changed = await User.updateOne({_id:me._id,passwordHash:me.passwordHash ?? null},
+      {$set:{passwordHash},$inc:{sessionVersion:1}});
+    if (!changed.modifiedCount) return res.sendStatus(409);
+    const hub = req.app.get('wsHub');
+    for (const ws of hub?.userSockets.get(String(me._id)) || []) ws.close(4001,'Sign in again');
     res.json({ message: 'رمز عبور شما با موفقیت تغییر یافت 🔒' });
   } catch (err) {
-    console.error('Change password error:', err);
+    require('../log')('error','change_password_error');
     res.status(500).json({ message: 'خطا در تغییر رمز عبور' });
   }
 });
@@ -91,7 +106,7 @@ router.post('/profile/update', requireAuth, async (req, res) => {
       user: me.toSafeJSON()
     });
   } catch (err) {
-    console.error('Profile update error:', err);
+    require('../log')('error','profile_update_error');
     res.status(500).json({ message: 'خطا در ذخیره اطلاعات پروفایل' });
   }
 });
@@ -142,6 +157,7 @@ router.post('/:id/friend-request', requireAuth, async (req, res) => {
     }
     const target = await User.findById(targetId);
     if (!target) return res.status(404).json({ message: 'کاربر یافت نشد' });
+    if (blocked(me,target)) return res.sendStatus(403);
 
     if (me.friends.some(id => id.toString() === targetId)) {
       return res.json({ message: 'شما هم‌اکنون با این کاربر دوست هستید' });
@@ -193,6 +209,8 @@ router.post('/:id/accept-friend', requireAuth, async (req, res) => {
     const me = req.user;
     const target = await User.findById(targetId);
     if (!target) return res.status(404).json({ message: 'کاربر یافت نشد' });
+    if (blocked(me,target)) return res.sendStatus(403);
+    if (!me.friendRequestsReceived.some(id=>String(id)===targetId)) return res.sendStatus(403);
 
     me.friendRequestsReceived = me.friendRequestsReceived.filter(id => id.toString() !== targetId);
     target.friendRequestsSent = target.friendRequestsSent.filter(id => id.toString() !== me._id.toString());
@@ -236,6 +254,8 @@ router.post('/:id/remove-friend', requireAuth, async (req, res) => {
 router.get('/:id/private-messages', requireAuth, async (req, res) => {
   try {
     const wsHub = req.app.get('wsHub');
+    const target = await User.findById(req.params.id).select('blockedUsers');
+    if (!target || blocked(req.user,target)) return res.sendStatus(403);
     const messages = wsHub ? wsHub.getPrivateMessages(req.user._id.toString(), req.params.id) : [];
     res.json({ messages });
   } catch (err) {
@@ -255,11 +275,13 @@ router.post('/:id/block', requireAuth, async (req, res) => {
     if (alreadyBlocked) {
       me.blockedUsers = me.blockedUsers.filter(id => id.toString() !== targetId);
       await me.save();
+      req.app.get('wsHub')?.refreshBlocks(me);
       return res.json({ message: 'کاربر از لیست مسدودها خارج شد', blocked: false, blockedUsers: me.blockedUsers.map(x => x.toString()) });
     } else {
       me.blockedUsers.push(targetId);
       me.friends = me.friends.filter(id => id.toString() !== targetId);
       await me.save();
+      req.app.get('wsHub')?.refreshBlocks(me);
       return res.json({ message: 'کاربر مسدود (بلاک) شد 🚫', blocked: true, blockedUsers: me.blockedUsers.map(x => x.toString()) });
     }
   } catch (err) {

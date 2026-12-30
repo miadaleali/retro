@@ -38,7 +38,8 @@ function club() {
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/socket/wsHub.js'), 'utf8'), ctx);
   const hub = Object.create(ctx.module.exports.prototype);
-  for (const key of ['clients', 'userSockets', 'hokmRooms', 'rooms', 'disconnectTimers']) hub[key] = new Map();
+  hub.canContact = async () => true; // fixture identities are short labels, not database IDs
+  for (const key of ['clients', 'userSockets', 'hokmRooms', 'rooms', 'disconnectTimers', 'privateMessages']) hub[key] = new Map();
   function player(id) {
     const ws = { readyState: 1, events: [], send(raw) { this.events.push(JSON.parse(raw)); } };
     hub.clients.set(ws, { user: { id, displayName: id }, appActive: true, supportsShelem: true });
@@ -1023,4 +1024,16 @@ test('both console players return to seats and stale exit cannot end a rematch',
   await b.send('end_console_game',{roomId,round});
   assert.equal(room.status,'playing');
   assert.equal(room.consoleRound,round+1);
+});
+
+test('contact restriction prevents private delivery, storage and invitations', async () => {
+  const {hub,player} = club();
+  const a = player('a'), b = player('b');
+  hub.canContact = async () => false;
+  await a.send('create_room',{gameId:'sonic2'});
+  await a.send('invite_friend',{targetUserId:'b'});
+  await a.send('private_chat',{targetUserId:'b',text:'hello'});
+  assert.equal(b.last('room_invitation'),undefined);
+  assert.equal(b.last('private_chat_message'),undefined);
+  assert.equal(hub.privateMessages.size,0);
 });

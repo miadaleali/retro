@@ -11,11 +11,28 @@ const { SEGA_GAMES, RETRO_GAMES, libraryPage, libraryDir } = require('./config/g
 const WsHub = require('./socket/wsHub');
 
 const app = express();
-app.set('trust proxy', true);
-
-app.use(cors({ origin: '*' }));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+const log = require('./log');
+const {throttle,flatBody} = require('./middleware/policy');
+app.disable('x-powered-by');
+app.set('trust proxy','loopback');
+app.set('query parser','simple');
+app.use(cors({ origin: ['https://shahsara.com','https://www.shahsara.com'] }));
+app.use((req,res,next) => {
+  res.set('X-Content-Type-Options','nosniff');
+  res.set('Referrer-Policy','no-referrer');
+  next();
+});
+app.use(['/sega-api/auth','/sega-api/users','/sega-api/alerts'], (req,res,next) => {
+  res.set('Cache-Control','no-store');
+  next();
+}, throttle(240,60000));
+app.use('/sega-api/auth', throttle(45,60000));
+app.use(['/sega-api/auth/verify-otp','/sega-api/auth/resend-verification',
+  '/sega-api/users/profile/change-password'], throttle(10,60000));
+app.use('/sega-api/users/profile/update', express.json({limit:'2mb',inflate:false}));
+app.use(express.json({limit:'32kb',inflate:false}));
+app.use(express.urlencoded({extended:false,limit:'32kb',parameterLimit:24,inflate:false}));
+app.use(flatBody);
 
 // Static ROM files & Web Emulator runtime
 const romsDir = path.join(__dirname, '..', 'roms');
@@ -31,7 +48,6 @@ app.get('/sega-api/library', (req, res) => {
 });
 app.use('/sega-api/roms', express.static(romsDir, {
   setHeaders: (res) => {
-    res.set('Access-Control-Allow-Origin', '*');
     res.set('Cache-Control', 'public, max-age=86400');
   }
 }));
@@ -50,20 +66,42 @@ app.get('/sega-api/health', (req, res) => {
   res.json({ status: 'ok', service: 'sega-multi-server' });
 });
 
+app.use((err,req,res,next) => {
+  if (res.headersSent) return next(err);
+  const status = [400,403,404,413,415,429].includes(err.status) ? err.status : 500;
+  if (status===500) log('error','http_request_failed');
+  res.status(status).json({message:status===500 ? 'خطای سرور' : 'درخواست نامعتبر است.'});
+});
+
 const PORT = process.env.PORT || 5010;
 const bindAddress = process.env.BIND_ADDRESS || '127.0.0.1';
 const server = http.createServer(app);
+server.headersTimeout = 15000;
+server.requestTimeout = 30000;
+server.keepAliveTimeout = 5000;
 const wsHub = new WsHub(server);
 app.set('wsHub', wsHub);
 
 mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/sega_multi')
   .then(() => {
-    console.log('Connected to MongoDB (sega_multi)');
+    log('info','database_connected');
     server.listen(PORT, bindAddress, () => {
-      console.log(`Sega Multiplayer Server running on http://${bindAddress}:${PORT}`);
+      log('info','listening');
     });
   })
   .catch((err) => {
-    console.error('MongoDB connection error:', err);
+    log('error','database_connection_failed');
     process.exit(1);
   });
+
+let stopping = false;
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  log('info','shutdown');
+  setTimeout(() => process.exit(1),10000).unref();
+  for (const ws of wsHub.wss.clients) ws.close(1001,'Restart');
+  server.close(() => mongoose.disconnect().then(() => process.exit(0), () => process.exit(1)));
+}
+process.once('SIGINT',shutdown);
+process.once('SIGTERM',shutdown);

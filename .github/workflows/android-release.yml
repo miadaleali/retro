@@ -21,10 +21,12 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      - name: Build and analyze ARM64 JNI bridge
+        run: bash scripts/ci-native.sh
       - name: Build unsigned release
         run: |
           test ! -e signing.properties
-          ./gradlew --no-daemon :app:assembleRelease --console=plain
+          ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease --console=plain
       - name: Read APK version
         id: apk
         working-directory: app/build/outputs/apk/release
@@ -61,11 +63,42 @@ jobs:
           for lib in libsegaclub libretro libfceum libsnes9; do
             unzip -tq "$apk" "lib/arm64-v8a/$lib.so"
           done
-          sha256sum "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs "$apk" | grep -Fi 'certificate SHA-256 digest: af68163561f469d9a2f01c13617f6b8d20ce9716ea10a5ec631b6c95a2c852bc'
+          "$tools/aapt" dump badging "$apk" > badging.txt
+          grep -q "package: name='com.shahsara.segaclub'" badging.txt
+          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
+          test -s app/build/outputs/mapping/release/mapping.txt
+          stat -c '%s bytes' "$apk"
+          sha256sum "$apk" | tee "$apk.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.apk.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.apk.outputs.name }}.apk
+          path: |
+            ${{ steps.apk.outputs.name }}.apk
+            ${{ steps.apk.outputs.name }}.apk.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  signed-smoke:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: retro-release-*
+          merge-multiple: true
+          path: signed
+      - run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/ci-release-smoke.sh

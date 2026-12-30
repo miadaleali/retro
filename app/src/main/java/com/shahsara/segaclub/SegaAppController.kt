@@ -53,7 +53,7 @@ class SegaAppController(context: Context) {
     val wsUrl = "wss://shahsara.com/sega-ws"
 
     var currentScreen by mutableStateOf(AppScreen.AUTH)
-    var authToken by mutableStateOf(prefs.getString("jwt_token", "") ?: "")
+    var authToken by mutableStateOf(SessionStorage.read(prefs, "jwt_token"))
     var currentUser by mutableStateOf<UserProfile?>(null)
     var isLoading by mutableStateOf(false)
     var toastMessage by mutableStateOf<String?>(null)
@@ -297,8 +297,8 @@ class SegaAppController(context: Context) {
         set(value) = prefs.edit().putBoolean("pref_hokm_is_private", value).apply()
 
     var savedHokmPassword: String
-        get() = prefs.getString("pref_hokm_password", "") ?: ""
-        set(value) = prefs.edit().putString("pref_hokm_password", value).apply()
+        get() = SessionStorage.read(prefs, "pref_hokm_password")
+        set(value) = SessionStorage.write(prefs, "pref_hokm_password", value)
 
     var savedHokmChatEnabled: Boolean
         get() = prefs.getBoolean("pref_hokm_chat_enabled", true)
@@ -325,8 +325,8 @@ class SegaAppController(context: Context) {
         set(value) = prefs.edit().putBoolean("pref_sega_is_private", value).apply()
 
     var savedSegaPassword: String
-        get() = prefs.getString("pref_sega_password", "") ?: ""
-        set(value) = prefs.edit().putString("pref_sega_password", value).apply()
+        get() = SessionStorage.read(prefs, "pref_sega_password")
+        set(value) = SessionStorage.write(prefs, "pref_sega_password", value)
 
     // Real-time Emulator Synchronization Callbacks
     var onRemotePadInput: ((controller: Int, mask: Int) -> Unit)? = null
@@ -439,8 +439,8 @@ class SegaAppController(context: Context) {
     }
 
     fun changePassword(currentPassword: String, newPassword: String, onSuccess: () -> Unit = {}) {
-        if (newPassword.trim().length < 4) {
-            showToast("رمز عبور جدید باید حداقل ۴ کاراکتر باشد")
+        if (newPassword.trim().length < 8 || newPassword.trim().toByteArray().size > 72) {
+            showToast("رمز عبور جدید باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد")
             return
         }
         isLoading = true
@@ -452,8 +452,9 @@ class SegaAppController(context: Context) {
             val res = apiPost("/users/profile/change-password", body)
             isLoading = false
             if (res != null) {
-                showToast(res.optString("message", "رمز عبور با موفقیت تغییر یافت 🔒"))
                 onSuccess()
+                logout()
+                showToast("رمز عبور تغییر کرد. دوباره وارد شوید.")
             }
         }
     }
@@ -465,7 +466,7 @@ class SegaAppController(context: Context) {
     private fun saveToken(token: String) {
         if (token.isEmpty() || authToken != token) ClubAlerts.signedOut(appContext)
         authToken = token
-        prefs.edit().putString("jwt_token", token).apply()
+        SessionStorage.write(prefs, "jwt_token", token)
     }
 
     fun dispose() {
@@ -490,13 +491,6 @@ class SegaAppController(context: Context) {
         currentUser = null
         currentRoom = null
         currentScreen = AppScreen.AUTH
-    }
-
-    fun handleDeepLinkToken(token: String) {
-        if (token.isNotBlank()) {
-            saveToken(token)
-            fetchMeAndConnect()
-        }
     }
 
     private fun resolvePostAuthScreen(user: UserProfile): AppScreen {
@@ -585,16 +579,10 @@ class SegaAppController(context: Context) {
         }
     }
 
-    fun loginWithGoogleNative(idToken: String?, googleId: String?, email: String?, displayName: String?, photoUrl: String?) {
+    fun loginWithGoogleNative(idToken: String) {
         isLoading = true
         scope.launch {
-            val body = JSONObject().apply {
-                if (!idToken.isNullOrBlank()) put("idToken", idToken)
-                if (!googleId.isNullOrBlank()) put("googleId", googleId)
-                if (!email.isNullOrBlank()) put("email", email)
-                if (!displayName.isNullOrBlank()) put("displayName", displayName)
-                if (!photoUrl.isNullOrBlank()) put("photoUrl", photoUrl)
-            }
+            val body = JSONObject().put("idToken", idToken)
             val res = apiPost("/auth/google", body)
             isLoading = false
             if (res != null && res.has("token")) {
@@ -839,7 +827,8 @@ class SegaAppController(context: Context) {
         if (authToken.isBlank()) return
         socketSession = java.util.UUID.randomUUID().toString()
         val req = Request.Builder()
-            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&token=$authToken&appActive=$appActive&nard=2&domino=1&chess=1&rematch=1&checkers=1&dooz=1&pasur=1&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
+            .header("Authorization", "Bearer $authToken")
+            .url("$wsUrl?session=$socketSession&voiceV=1&lost=$lostSession&appActive=$appActive&nard=2&domino=1&chess=1&rematch=1&checkers=1&dooz=1&pasur=1&mench=1&spades=1&shelem=1&nintendo=${if (SegaCore.available) 1 else 0}")
             .build()
 
         sessionNetwork = appContext.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork

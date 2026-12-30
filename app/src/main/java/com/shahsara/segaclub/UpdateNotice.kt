@@ -42,7 +42,17 @@ private fun fetchUpdate(installed: Long): AppUpdate? {
         connection.instanceFollowRedirects = false
         connection.useCaches = false
         if (connection.responseCode != 200) return null
-        connection.inputStream.bufferedReader().use { parseUpdate(JSONObject(it.readText()), installed) }
+        connection.inputStream.bufferedReader().use { reader ->
+            val text = StringBuilder()
+            val block = CharArray(2048)
+            while (true) {
+                val n = reader.read(block)
+                if (n < 0) break
+                if (text.length + n > 65536) return null
+                text.append(block,0,n)
+            }
+            parseUpdate(JSONObject(text.toString()), installed)
+        }
     } finally {
         connection.disconnect()
     }

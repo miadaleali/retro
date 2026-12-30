@@ -10,20 +10,21 @@ function randomColor() {
   return AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
 }
 function generateOtp() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return require('node:crypto').randomInt(100000,1000000).toString();
 }
 
 // POST /sega-api/auth/register
 router.post('/register', async (req, res) => {
   try {
     const { email, password, username, displayName } = req.body;
-    if (!email || !password || !username) {
+    if (![email,password,username].every(v => typeof v === 'string' && v.trim()) || email.length>254 || username.length>64 || (displayName!=null && (typeof displayName!=='string' || displayName.length>100))) {
       return res.status(400).json({ message: 'ایمیل، نام کاربری و رمز عبور الزامی هستند' });
     }
-    if (password.length < 6) {
-      return res.status(400).json({ message: 'رمز عبور باید حداقل ۶ کاراکتر باشد' });
+    if (password.length < 8 || Buffer.byteLength(password)>72) {
+      return res.status(400).json({ message: 'رمز عبور باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد' });
     }
     const cleanEmail = email.toLowerCase().trim();
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(cleanEmail)) return res.sendStatus(400);
     const cleanUsername = username.trim();
     const cleanDisplay = (displayName || cleanUsername).trim();
 
@@ -49,22 +50,22 @@ router.post('/register', async (req, res) => {
       avatarColor: randomColor(),
       emailVerifyToken,
       otpCode,
-      otpExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      otpExpires: new Date(Date.now() + 15 * 60 * 1000),
       emailVerified: false,
     });
 
     sendVerificationEmail(user.email, user.displayName, emailVerifyToken, otpCode).catch(err => {
-      console.error('[Mailer Error]:', err.message);
+      require('../log')('error','mailer_error');
     });
 
-    const token = signToken(user._id.toString());
+    const token = signToken(user._id.toString(),user.sessionVersion);
     res.status(201).json({
       token,
       user: user.toSafeJSON(),
       message: 'ثبت‌نام انجام شد! لینک فعال‌سازی به ایمیل شما ارسال گردید.',
     });
   } catch (err) {
-    console.error('Register error:', err);
+    require('../log')('error','register_error');
     res.status(500).json({ message: 'خطای سرور در ثبت‌نام' });
   }
 });
@@ -73,7 +74,7 @@ router.post('/register', async (req, res) => {
 router.post('/login', async (req, res) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (typeof email !== 'string' || !email || email.length>254 || typeof password !== 'string' || !password) {
       return res.status(400).json({ message: 'ایمیل/نام‌کاربری و رمز عبور الزامی است' });
     }
     const cleanIdent = email.toLowerCase().trim();
@@ -81,18 +82,18 @@ router.post('/login', async (req, res) => {
       $or: [{ email: cleanIdent }, { username: email.trim() }],
     });
     if (!user) {
-      return res.status(401).json({ message: 'کاربری با این مشخصات یافت نشد' });
+      return res.status(401).json({ message: 'مشخصات ورود نادرست است' });
     }
     const ok = await user.comparePassword(password);
     if (!ok) {
-      return res.status(401).json({ message: 'رمز عبور اشتباه است' });
+      return res.status(401).json({ message: 'مشخصات ورود نادرست است' });
     }
     user.lastSeen = new Date();
     await user.save();
-    const token = signToken(user._id.toString());
+    const token = signToken(user._id.toString(),user.sessionVersion);
     res.json({ token, user: user.toSafeJSON() });
   } catch (err) {
-    console.error('Login error:', err);
+    require('../log')('error','login_error');
     res.status(500).json({ message: 'خطای سرور در ورود' });
   }
 });
@@ -101,7 +102,9 @@ router.post('/login', async (req, res) => {
 router.get('/verify-email', async (req, res) => {
   try {
     const { token } = req.query;
-    const user = await User.findOne({ emailVerifyToken: token });
+    if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/i.test(token)) return res.sendStatus(400);
+    const user = await User.findOneAndUpdate({emailVerifyToken:token,otpExpires:{$gt:new Date()}},
+      {$set:{emailVerified:true},$unset:{emailVerifyToken:1,otpCode:1,otpExpires:1}},{new:true});
     if (!user) {
       return res.send(`
         <html dir="rtl" lang="fa"><head><meta charset="utf-8"><title>خطا</title></head>
@@ -110,11 +113,6 @@ router.get('/verify-email', async (req, res) => {
         </body></html>
       `);
     }
-    user.emailVerified = true;
-    user.emailVerifyToken = undefined;
-    user.otpCode = undefined;
-    await user.save();
-    const jwtToken = signToken(user._id.toString());
     res.send(`
       <!DOCTYPE html>
       <html dir="rtl" lang="fa">
@@ -122,8 +120,7 @@ router.get('/verify-email', async (req, res) => {
       <body style="background:#0d1117;color:#f0f6fc;font-family:Tahoma,sans-serif;text-align:center;padding:40px;">
         <div style="max-width:440px;margin:0 auto;background:#161b22;border:2px solid #2ea043;border-radius:18px;padding:32px;">
           <h2 style="color:#3fb950;">✅ ایمیل شما با موفقیت فعال شد!</h2>
-          <p style="color:#8b949e;line-height:1.8;">حساب کاربری <b>${user.displayName}</b> در کلوپ سگا شاه‌سرا فعال گردید.</p>
-          <a href="intent://auth-callback?token=${jwtToken}&uid=${user._id}#Intent;scheme=segaclub;package=com.shahsara.segaclub;end" style="display:inline-block;margin-top:18px;background:#238636;color:#fff;padding:12px 28px;border-radius:10px;text-decoration:none;font-weight:bold;">بازگشت به اپلیکیشن کلوپ سگا</a>
+          <p>برای ادامه به برنامه برگردید.</p>
         </div>
       </body>
       </html>
@@ -137,15 +134,11 @@ router.get('/verify-email', async (req, res) => {
 router.post('/verify-otp', requireAuth, async (req, res) => {
   try {
     const { otpCode } = req.body;
-    if (!otpCode) return res.status(400).json({ message: 'کد تایید الزامی است' });
-    if (req.user.otpCode !== otpCode.trim()) {
-      return res.status(400).json({ message: 'کد وارد شده صحیح نیست' });
-    }
-    req.user.emailVerified = true;
-    req.user.otpCode = undefined;
-    req.user.emailVerifyToken = undefined;
-    await req.user.save();
-    res.json({ user: req.user.toSafeJSON(), message: 'حساب شما با موفقیت فعال شد!' });
+    if (typeof otpCode !== 'string' || !/^\d{6}$/.test(otpCode.trim())) return res.sendStatus(400);
+    const verified = await User.findOneAndUpdate({_id:req.user._id,otpCode:otpCode.trim(),otpExpires:{$gt:new Date()}},
+      {$set:{emailVerified:true},$unset:{emailVerifyToken:1,otpCode:1,otpExpires:1}},{new:true});
+    if (!verified) return res.status(400).json({message:'کد نادرست یا منقضی شده است.'});
+    res.json({ user: verified.toSafeJSON(), message: 'حساب شما با موفقیت فعال شد!' });
   } catch (err) {
     res.status(500).json({ message: 'خطای سرور' });
   }
@@ -158,6 +151,7 @@ router.post('/resend-verification', requireAuth, async (req, res) => {
     const otpCode = generateOtp();
     req.user.emailVerifyToken = token;
     req.user.otpCode = otpCode;
+    req.user.otpExpires = new Date(Date.now()+15*60*1000);
     await req.user.save();
     await sendVerificationEmail(req.user.email, req.user.displayName, token, otpCode);
     res.json({ message: 'لینک فعال‌سازی و کد تایید مجدداً به ایمیل شما ارسال شد' });
@@ -166,154 +160,34 @@ router.post('/resend-verification', requireAuth, async (req, res) => {
   }
 });
 
-// GET /sega-api/auth/google/login (OAuth Web/App flow)
-router.get('/google/login', (req, res) => {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  const redirectUri = process.env.GOOGLE_REDIRECT_URI || 'https://shahsara.com/sega-api/auth/google/callback';
-  const state = req.query.platform || 'app';
-  const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=online&prompt=select_account&state=${encodeURIComponent(state)}`;
-  res.redirect(url);
-});
-
-// GET /sega-api/auth/google/callback
-router.get('/google/callback', async (req, res) => {
-  try {
-    const { code, error } = req.query;
-    if (error || !code) {
-      return res.send(`
-        <html dir="rtl" lang="fa"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-        <body style="background:#0d1117;color:#fff;font-family:Tahoma;text-align:center;padding:40px;">
-          <p style="color:#ff7b72;">ورود با گوگل لغو شد.</p>
-          <a href="segaclub://auth-callback?error=cancelled" style="color:#58a6ff;">بازگشت به بازی</a>
-        </body></html>
-      `);
-    }
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    const redirectUri = process.env.GOOGLE_REDIRECT_URI || 'https://shahsara.com/sega-api/auth/google/callback';
-
-    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code,
-        client_id: clientId,
-        client_secret: clientSecret,
-        redirect_uri: redirectUri,
-        grant_type: 'authorization_code',
-      }),
-    });
-    const tokenData = await tokenResponse.json();
-    if (!tokenResponse.ok || !tokenData.access_token) {
-      return res.status(400).send('خطا در دریافت توکن از گوگل');
-    }
-
-    const userinfoResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${tokenData.access_token}` },
-    });
-    const profile = await userinfoResponse.json();
-    const email = (profile.email || '').toLowerCase().trim();
-    const googleId = profile.sub || profile.id;
-    const displayName = profile.name || email.split('@')[0] || 'بازیکن سگا';
-    const photoUrl = profile.picture || '';
-
-    let user = await User.findOne({ $or: [{ googleId }, { email }] });
-    if (user) {
-      user.googleId = googleId;
-      if (photoUrl && !user.photoUrl) user.photoUrl = photoUrl;
-      user.emailVerified = true;
-      user.lastSeen = new Date();
-      await user.save();
-    } else {
-      let baseUsername = (email.split('@')[0] || 'sega_player').replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase();
-      if (baseUsername.length < 3) baseUsername = 'sega_' + Math.floor(1000 + Math.random() * 9000);
-      const exists = await User.findOne({ username: baseUsername });
-      if (exists) baseUsername += '_' + Math.floor(100 + Math.random() * 900);
-
-      user = await User.create({
-        email,
-        username: baseUsername,
-        displayName,
-        googleId,
-        photoUrl,
-        avatarColor: randomColor(),
-        emailVerified: true,
-        lastSeen: new Date(),
-      });
-    }
-
-    const jwtToken = signToken(user._id.toString());
-    res.send(`
-      <!DOCTYPE html>
-      <html dir="rtl" lang="fa">
-      <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>ورود به کلوپ سگا</title>
-      </head>
-      <body style="background:#0d1117;color:#fff;font-family:Tahoma,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;text-align:center;">
-        <div style="background:#161b22;border:2px solid #58a6ff;border-radius:20px;padding:32px;max-width:400px;width:100%;">
-          <h2 style="color:#58a6ff;margin-top:0;">ورود با موفقیت انجام شد 🎮</h2>
-          <p style="color:#8b949e;font-size:14px;">خوش آمدید <b>${user.displayName}</b>! در حال انتقال به اپلیکیشن کلوپ سگا...</p>
-          <a id="appBtn" href="intent://auth-callback?token=${jwtToken}&uid=${user._id}#Intent;scheme=segaclub;package=com.shahsara.segaclub;end" style="display:inline-block;margin-top:16px;background:linear-gradient(135deg,#1f6feb,#58a6ff);color:#fff;padding:14px 28px;border-radius:12px;text-decoration:none;font-weight:bold;">ورود به بازی</a>
-        </div>
-        <script>
-          var intentUrl = "intent://auth-callback?token=${jwtToken}&uid=${user._id}#Intent;scheme=segaclub;package=com.shahsara.segaclub;end";
-          var schemeUrl = "segaclub://auth-callback?token=${jwtToken}&uid=${user._id}";
-          try { window.location.href = intentUrl; } catch(e) {}
-          setTimeout(function() { window.location.href = schemeUrl; }, 500);
-        </script>
-      </body>
-      </html>
-    `);
-  } catch (err) {
-    console.error('Google callback error:', err);
-    res.status(500).send('خطا در احراز هویت گوگل');
-  }
-});
-
-// POST /sega-api/auth/google (Native Android Google Sign-In ID Token / Account Info)
+// The app signs in with a Google ID token. Never deliver a session via a custom URI.
+router.get(['/google/login','/google/callback'], (_req,res) => res.sendStatus(410));
+const {OAuth2Client} = require('google-auth-library');
+const {googleIdentity} = require('../middleware/policy');
+const google = new OAuth2Client();
 router.post('/google', async (req, res) => {
+  const idToken = req.body?.idToken;
+  if (typeof idToken !== 'string' || !idToken || idToken.length > 8192) return res.sendStatus(401);
+  const audience = process.env.GOOGLE_WEB_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  if (!audience) return res.status(503).json({message:'ورود گوگل موقتاً فعال نیست.'});
+  let identity;
   try {
-    const { idToken, googleId, email, displayName, photoUrl } = req.body;
-    let verifiedEmail = email ? email.toLowerCase().trim() : '';
-    let verifiedSub = googleId || '';
-    let verifiedName = displayName || '';
-    let verifiedPic = photoUrl || '';
-
-    if (idToken) {
-      const tokenInfoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-      if (tokenInfoRes.ok) {
-        const info = await tokenInfoRes.json();
-        const allowedAuds = [
-          process.env.GOOGLE_CLIENT_ID,
-          process.env.GOOGLE_ANDROID_CLIENT_ID,
-          '758013541-21oosq9r9qispa08vjjfut0m0iibaa4t.apps.googleusercontent.com',
-          '758013541-ampa0s7sn4gb0giabim4hi082h4aj3l3.apps.googleusercontent.com',
-        ].filter(Boolean);
-        if (!info.aud || allowedAuds.includes(info.aud) || allowedAuds.includes(info.azp)) {
-          verifiedEmail = (info.email || verifiedEmail).toLowerCase().trim();
-          verifiedSub = info.sub || verifiedSub;
-          verifiedName = info.name || verifiedName;
-          verifiedPic = info.picture || verifiedPic;
-        }
-      }
+    const ticket = await google.verifyIdToken({idToken,audience});
+    identity = googleIdentity(ticket.getPayload());
+  } catch {
+    return res.sendStatus(401);
+  }
+  if (!identity) return res.sendStatus(401);
+  const {email:verifiedEmail,sub:verifiedSub,name:verifiedName,picture:verifiedPic} = identity;
+  try {
+    let user = await User.findOne({email:verifiedEmail});
+    if (user && user.googleId !== verifiedSub) {
+      const legacy = user.googleId === 'google_' + verifiedEmail;
+      if (!identity.authoritative || (user.googleId && !legacy)) return res.sendStatus(403);
+      user.googleId = verifiedSub;
     }
-
-    if (!verifiedEmail) {
-      return res.status(400).json({ message: 'ایمیل حساب گوگل دریافت نشد' });
-    }
-
-    const orQuery = [{ email: verifiedEmail }];
-    if (verifiedSub) {
-      orQuery.unshift({ googleId: verifiedSub });
-    }
-    let user = await User.findOne({
-      $or: orQuery,
-    });
-
+    if (!user && await User.exists({googleId:verifiedSub})) return res.sendStatus(409);
     if (user) {
-      if (verifiedSub && !user.googleId) user.googleId = verifiedSub;
       if (verifiedPic && !user.photoUrl) user.photoUrl = verifiedPic;
       user.emailVerified = true;
       user.lastSeen = new Date();
@@ -336,10 +210,10 @@ router.post('/google', async (req, res) => {
       });
     }
 
-    const token = signToken(user._id.toString());
+    const token = signToken(user._id.toString(),user.sessionVersion);
     res.json({ token, user: user.toSafeJSON() });
   } catch (err) {
-    console.error('Native Google auth error:', err);
+    require('../log')('error','native_google_auth_error');
     res.status(500).json({ message: 'خطای سرور در ورود با گوگل' });
   }
 });

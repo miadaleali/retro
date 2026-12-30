@@ -31,7 +31,7 @@ function expandVoice(data) {
 
 class WsHub {
   constructor(server) {
-    this.wss = new WebSocket.Server({ noServer: true });
+    this.wss = new WebSocket.Server({ noServer: true, maxPayload: 6*1024*1024, perMessageDeflate:false });
     this.backgammon = new BackgammonRooms(this);
     this.clients = new Map(); // ws -> { user, currentRoomId, currentHokmRoomId }
     this.userSockets = new Map(); // userId -> Set<ws>
@@ -45,7 +45,11 @@ class WsHub {
 
     server.on('upgrade', (request, socket, head) => {
       const parsed = url.parse(request.url, true);
-      if (parsed.pathname && parsed.pathname.startsWith('/sega-ws')) {
+      if (request.headers.origin && !['https://shahsara.com','https://www.shahsara.com'].includes(request.headers.origin)) {
+        socket.destroy();
+        return;
+      }
+      if (parsed.pathname === '/sega-ws' || parsed.pathname === '/sega-ws/') {
         this.wss.handleUpgrade(request, socket, head, (ws) => {
           this.wss.emit('connection', ws, request, parsed.query);
         });
@@ -58,6 +62,7 @@ class WsHub {
     const heartbeat = setInterval(() => {
       const now = Date.now();
       for (const [ws, connection] of this.clients) {
+        if (connection.expiresAt <= now) { ws.close(4001,'Expired'); continue; }
         const interval = connection.currentRoomId || connection.currentHokmRoomId ? 5000 : 30000;
         if (now - (ws.lastPingAt || 0) < interval) continue;
         ws.lastPingAt = now;
@@ -74,13 +79,16 @@ class WsHub {
   }
 
   async onConnection(ws, req, query) {
+    ws.on('error', () => {});
     try {
+      const {bearer,budget} = require('../middleware/policy');
       if (query.channel === 'voice') {
-        const { uid } = verifyToken((req.headers.authorization || '').replace(/^Bearer /, ''));
+        const { uid } = verifyToken(bearer(req.headers));
         this.attachVoice(ws, String(uid), query.session, query.room);
         return;
       }
-      const token = query.token || '';
+      const cutoff = Date.parse(process.env.LEGACY_WS_UNTIL || '');
+      const token = bearer(req.headers) || (Date.now() < cutoff && typeof query.token === 'string' ? query.token : '');
       if (!token) {
         ws.close(4001, 'Unauthorized');
         return;
@@ -88,7 +96,7 @@ class WsHub {
       const decoded = verifyToken(token);
       const dbUser = await User.findById(decoded.uid);
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (!dbUser) {
+      if (!dbUser || (decoded.version ?? 0) !== dbUser.sessionVersion) {
         ws.close(4001, 'User not found');
         return;
       }
@@ -157,6 +165,8 @@ class WsHub {
 
       this.clients.set(ws, {
         user: safeUser,
+        blocked: new Set(dbUser.blockedUsers.map(String)),
+        expiresAt: decoded.exp*1000,
         session: query.session,
         separateVoice: query.voiceV === '1',
         appActive: query.appActive !== 'false',
@@ -228,7 +238,13 @@ class WsHub {
       this.broadcastLobbyState();
 
       ws.on('pong', () => { ws.awaitingPong = false; });
-      ws.on('message', (raw) => this.onMessage(ws, raw));
+      const packets = budget(500,1000,1);
+      const chat = budget(16,5000,1);
+      ws.on('message', (raw,binary) => {
+        if (binary || !packets(0)) return ws.close(1008,'Message limit');
+        if (Date.now() >= decoded.exp*1000) return ws.close(4001,'Expired');
+        this.onMessage(ws, raw, chat).catch(() => require('../log')('error','socket_handler_failed'));
+      });
       ws.on('close', () => this.onClose(ws));
       ws.on('error', () => {});
     } catch (err) {
@@ -253,7 +269,7 @@ class WsHub {
   notifyUser(userId, event) {
     this.sendToUser(userId, event);
     require('../notifications/alerts').publish(this, userId, event)
-      .catch(error => console.error('Club notification delivery failed', error.code || error.name));
+      .catch(() => require('../log')('error','notification_failed'));
   }
 
   broadcastAll(data) {
@@ -304,6 +320,7 @@ class WsHub {
     if (!client) return ws.close(4003, 'Room unavailable');
     client.voice?.close();
     client.separateVoice = true;
+    let frames = 0, resetAt = Date.now()+1000;
     client.voice = ws;
     client.voiceKey = key;
     ws.on('error', () => {});
@@ -312,7 +329,8 @@ class WsHub {
     });
     ws.on('message', (raw, binary) => {
       if (client.voice !== ws || !binary || raw.length !== 400) return;
-      this.relayVoice(client, raw, true);
+      if (Date.now() >= resetAt) { frames = 0; resetAt = Date.now()+1000; }
+      if (++frames <= 100) this.relayVoice(client, raw, true);
     });
   }
 
@@ -330,6 +348,7 @@ class WsHub {
       for (const socket of this.userSockets.get(id) || []) {
         const target = this.clients.get(socket);
         if (!target || target.appActive === false || this.voiceRoom(target)?.key !== room.key) continue;
+        if (client.blocked?.has(id) || target.blocked?.has(client.user.id)) continue;
         const voice = target.voiceKey === room.key ? target.voice : null;
         if (voice?.readyState === WebSocket.OPEN && (voice.bufferedAmount || 0) < 1200) {
           if (!frame) {
@@ -346,6 +365,13 @@ class WsHub {
           socket.send(legacy);
         }
       }
+    }
+  }
+
+  refreshBlocks(user) {
+    for (const socket of this.userSockets.get(String(user._id)) || []) {
+      const client = this.clients.get(socket);
+      if (client) client.blocked = new Set(user.blockedUsers.map(String));
     }
   }
 
@@ -614,7 +640,13 @@ class WsHub {
     }
   }
 
-  async onMessage(ws, raw) {
+  async canContact(sender,target) {
+    if (!/^[0-9a-f]{24}$/i.test(target) || sender === target) return false;
+    const pair = [sender,target];
+    return await User.countDocuments({_id:{$in:pair},blockedUsers:{$nin:pair}}) === 2;
+  }
+
+  async onMessage(ws, raw, chat) {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -622,9 +654,22 @@ class WsHub {
       return;
     }
 
+    if (!msg || typeof msg.type !== 'string' || msg.type.length > 64 || Array.isArray(msg)) return;
+    if (['public_chat','room_chat','hokm_table_chat','private_chat','invite_friend','invite_friend_hokm',
+        'share_room_to_lobby','share_hokm_room_to_lobby'].includes(msg.type)) {
+      if (chat && !chat(0)) return;
+      if (msg.text != null && typeof msg.text !== 'string') return;
+    }
     const client = this.clients.get(ws);
     if (!client) return;
     const { user } = client;
+    if (['private_chat','invite_friend','invite_friend_hokm'].includes(msg.type)) {
+      if (typeof msg.targetUserId !== 'string' || !msg.targetUserId || msg.targetUserId.length>64) return;
+      const room = client.currentRoomId, card = client.currentHokmRoomId;
+      if (!await this.canContact(user.id,msg.targetUserId) || this.clients.get(ws)!==client ||
+          room!==client.currentRoomId || card!==client.currentHokmRoomId) return;
+    }
+
 
     if (msg.type === 'nard_table') {
       const room = this.rooms.get(client.currentRoomId);
@@ -1553,6 +1598,7 @@ class WsHub {
         };
         const key = this.getPairKey(user.id, targetUserId);
         if (!this.privateMessages.has(key)) {
+          if (this.privateMessages.size >= 1000) this.privateMessages.delete(this.privateMessages.keys().next().value);
           this.privateMessages.set(key, []);
         }
         const list = this.privateMessages.get(key);
@@ -1733,7 +1779,7 @@ class WsHub {
         .then(updated => {
           if (updated) this.sendToUser(userId, { type: 'hokm_points', points: updated.hokmPoints });
         })
-        .catch(err => console.error('Failed to record table departure', err.message));
+        .catch(() => require('../log')('error','departure_failed'));
   }
 
   expireCardSeat(room, userId) {

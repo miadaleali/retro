@@ -27,7 +27,7 @@ internal object ClubAlerts {
     private val http = OkHttpClient()
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private fun prefs(c: Context) = c.getSharedPreferences("club_alerts", Context.MODE_PRIVATE)
-    private fun jwt(c: Context) = c.getSharedPreferences("sega_club_prefs", Context.MODE_PRIVATE).getString("jwt_token", "").orEmpty()
+    private fun jwt(c: Context) = SessionStorage.read(c.getSharedPreferences("sega_club_prefs", Context.MODE_PRIVATE), "jwt_token")
 
     fun createChannels(c: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -52,7 +52,7 @@ internal object ClubAlerts {
 
     @Synchronized fun signedOut(c: Context) {
         val p = prefs(c)
-        val push = p.getString("push", null)
+        val push = SessionStorage.read(p, "push").takeIf { it.isNotBlank() }
         val previous = jwt(c)
         if (push != null && previous.isNotBlank() && p.contains("recipient")) {
             io.launch {
@@ -67,15 +67,15 @@ internal object ClubAlerts {
     }
 
     fun tokenChanged(c: Context, token: String) {
-        prefs(c).edit().putString("push", token).apply()
+        SessionStorage.write(prefs(c), "push", token)
         io.launch { runCatching { registerDevice(c) } }
     }
 
     private fun registerDevice(c: Context) {
         val p = prefs(c)
         val user = p.getString("recipient", null) ?: return
-        val push = p.getString("push", null) ?: return
-        val key = "$user/$push"
+        val push = SessionStorage.read(p, "push").takeIf { it.isNotBlank() } ?: return
+        val key = java.security.MessageDigest.getInstance("SHA-256").digest("$user/$push".toByteArray()).joinToString("") { "%02x".format(it) }
         if (p.getString("registered", null) == key) return
         val auth = jwt(c)
         if (auth.isBlank()) return

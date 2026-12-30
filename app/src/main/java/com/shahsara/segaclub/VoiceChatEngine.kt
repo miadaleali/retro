@@ -122,7 +122,7 @@ internal class VoiceChatEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            android.util.Log.w("RoomVoice", "Audio output unavailable", e)
+            android.util.Log.w("RoomVoice", "Audio output unavailable")
         } finally {
             track?.release()
         }
@@ -159,6 +159,7 @@ internal class VoiceChatEngine(
     private suspend fun capture() {
         val input = openMicrophone()
         try {
+            currentCoroutineContext().ensureActive()
             input.startRecording()
             check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             val samples = ShortArray(RoomAudio.samples)
@@ -182,6 +183,7 @@ internal class VoiceChatEngine(
                 }
             }
         } finally {
+            runCatching { input.stop() }
             input.release()
         }
     }

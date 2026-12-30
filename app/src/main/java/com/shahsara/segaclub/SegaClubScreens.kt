@@ -857,7 +857,7 @@ private fun ProfileWizardContent(
                 SegaTextField(
                     value = newPassword,
                     onValueChange = { newPassword = it },
-                    placeholder = "رمز عبور جدید (حداقل ۴ کاراکتر)",
+                    placeholder = "رمز عبور جدید (حداقل ۸ کاراکتر و حداکثر ۷۲ بایت)",
                     leadingIcon = Icons.Default.Lock,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
@@ -891,8 +891,8 @@ private fun ProfileWizardContent(
                         isLoading = controller.isLoading,
                         containerColor = SegaColors.SegaBlue,
                         onClick = {
-                            if (newPassword.trim().length < 4) {
-                                controller.showToast("رمز عبور جدید باید حداقل ۴ کاراکتر باشد")
+                            if (newPassword.trim().length < 8 || newPassword.trim().toByteArray().size > 72) {
+                                controller.showToast("رمز عبور جدید باید حداقل ۸ کاراکتر و حداکثر ۷۲ بایت باشد")
                             } else if (newPassword != confirmPassword) {
                                 controller.showToast("رمز عبور جدید و تکرار آن یکسان نیستند")
                             } else {

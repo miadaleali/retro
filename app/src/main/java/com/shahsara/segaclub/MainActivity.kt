@@ -3,12 +3,10 @@ package com.shahsara.segaclub
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.Manifest
-import android.accounts.AccountManager
-import android.app.Activity
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -51,35 +49,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val GOOGLE_WEB_CLIENT_ID = "758013541-ampa0s7sn4gb0giabim4hi082h4aj3l3.apps.googleusercontent.com"
-        const val GOOGLE_ANDROID_CLIENT_ID = "758013541-21oosq9r9qispa08vjjfut0m0iibaa4t.apps.googleusercontent.com"
-    }
-
-    // Native in-app Android Google Account Chooser (never opens external browser, works on all phones)
-    private val googleAccountChooserLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim()?.lowercase()
-            if (!email.isNullOrBlank()) {
-                val lastGoogle = try { GoogleSignIn.getLastSignedInAccount(this) } catch (_: Exception) { null }
-                val matchedName = if (lastGoogle?.email?.equals(email, ignoreCase = true) == true && !lastGoogle.displayName.isNullOrBlank()) {
-                    lastGoogle.displayName
-                } else {
-                    email.substringBefore("@")
-                }
-                val matchedPhoto = if (lastGoogle?.email?.equals(email, ignoreCase = true) == true) {
-                    lastGoogle.photoUrl?.toString()
-                } else null
-
-                appController.loginWithGoogleNative(
-                    idToken = null,
-                    googleId = "google_$email",
-                    email = email,
-                    displayName = matchedName,
-                    photoUrl = matchedPhoto
-                )
-            }
-        }
     }
 
     private val googleSignInLauncher = registerForActivityResult(
@@ -88,15 +57,11 @@ class MainActivity : ComponentActivity() {
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
         try {
             val account = task.getResult(ApiException::class.java)
-            appController.loginWithGoogleNative(
-                idToken = account.idToken,
-                googleId = account.id,
-                email = account.email,
-                displayName = account.displayName,
-                photoUrl = account.photoUrl?.toString()
-            )
+            val token = account.idToken
+            if (token.isNullOrBlank()) appController.showToast("تأیید هویت گوگل انجام نشد")
+            else appController.loginWithGoogleNative(token)
         } catch (_: ApiException) {
-            launchNativeAccountChooser()
+            appController.showToast("ورود گوگل انجام نشد. دوباره تلاش کنید یا با رمز وارد شوید.")
         }
     }
 
@@ -510,36 +475,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        intent?.getStringExtra("club_alert")?.let { alertId = it; intent.removeExtra("club_alert") }
-        val data: Uri = intent?.data ?: return
-        if (data.scheme == "segaclub" && data.host == "auth-callback") {
-            val token = data.getQueryParameter("token")
-            if (!token.isNullOrBlank()) {
-                appController.handleDeepLinkToken(token)
-            }
-        }
-    }
-
-    private fun launchNativeAccountChooser() {
-        try {
-            @Suppress("DEPRECATION")
-            val chooseIntent = AccountManager.newChooseAccountIntent(
-                null,
-                null,
-                arrayOf("com.google"),
-                false,
-                null,
-                null,
-                null,
-                null
-            )
-            googleAccountChooserLauncher.launch(chooseIntent)
-        } catch (e: Exception) {
-            appController.showToast("خطا در باز کردن انتخابگر حساب گوگل")
+        intent?.getStringExtra("club_alert")?.takeIf { it.matches(Regex("[a-fA-F0-9]{24}")) }?.let {
+            alertId = it
+            intent.removeExtra("club_alert")
         }
     }
 
     private fun startGoogleSignIn() {
-        launchNativeAccountChooser()
+        val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestEmail().requestIdToken(GOOGLE_WEB_CLIENT_ID).build()
+        runCatching { googleSignInLauncher.launch(GoogleSignIn.getClient(this, options).signInIntent) }
+            .onFailure { appController.showToast("سرویس ورود گوگل در دسترس نیست") }
     }
 }

@@ -27,6 +27,8 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      - name: Build and analyze ARM64 JNI bridge
+        run: bash scripts/ci-native.sh
       - name: فعال‌سازی KVM روی اجراگر
         run: sudo chmod 666 /dev/kvm
       - name: تست رابط کاربری با صفحه‌کلید مجازی
@@ -40,8 +42,8 @@ jobs:
           script: |
             adb shell settings put secure show_ime_with_hard_keyboard 1
             ./gradlew :app:connectedDebugAndroidTest --stacktrace --console=plain
-      - name: ذخیره گزارش تست‌های ناموفق
-        if: failure()
+      - name: ذخیره گزارش تست‌های رابط
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ui-reports-${{ github.run_id }}-${{ github.run_attempt }}
