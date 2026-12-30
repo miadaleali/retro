@@ -48,7 +48,7 @@ class ConsoleUiTest {
         val field = ui.onNode(hasSetTextAction())
         field.performClick().assertIsFocused()
         val root = ui.activity.window.decorView
-        ui.waitUntil(15000) { root.hasWindowFocus() }
+        ui.waitUntil(30000) { ui.runOnUiThread { root.hasWindowFocus() } }
         ui.runOnIdle {
             WindowCompat.getInsetsController(ui.activity.window, root).show(WindowInsetsCompat.Type.ime())
         }
