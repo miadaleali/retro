@@ -65,3 +65,46 @@ test('isolated MongoDB persists versioned sessions and unique identities', {
   assert.equal(results.reduce((n,r)=>n+r.modifiedCount,0),1);
   assert.equal((await User.findById(user._id)).sessionVersion,1);
 });
+
+test('loopback WebSocket clients reconnect and release their sessions', {
+  timeout:30000, skip:process.env.GITHUB_ACTIONS !== 'true' || !process.env.CI_MONGO_PORT
+}, async t => {
+  const {once} = require('node:events');
+  const mongoose = require('mongoose');
+  const WebSocket = require('ws');
+  const WsHub = require('../src/socket/wsHub');
+  const port = Number(process.env.CI_MONGO_PORT);
+  assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+  const server = require('node:http').createServer();
+  const hub = new WsHub(server);
+  t.after(async()=>{
+    for (const ws of hub.wss.clients) ws.terminate();
+    server.close();
+    await mongoose.disconnect();
+  });
+  await mongoose.connect('mongodb://127.0.0.1:'+port+'/ci_'+randomUUID());
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const users = await User.create(Array.from({length:12},(_,i)=>({
+    email:'user'+i+'@example.org',username:'player'+i,displayName:'Player '+i
+  })));
+  const connect = async user => {
+    const id = String(user._id);
+    const ws = new WebSocket('ws://127.0.0.1:'+server.address().port+'/sega-ws?session='+randomUUID(),
+      {headers:{Authorization:'Bearer '+signToken(id)}});
+    const [frame] = await once(ws,'message');
+    const init = JSON.parse(frame);
+    assert.equal(init.type,'init_state');
+    assert.equal(init.user.id,id);
+    return ws;
+  };
+  for (let round=0; round<2; round++) {
+    const sockets = await Promise.all(users.map(connect));
+    assert.equal(hub.clients.size,users.length);
+    const closed = [...hub.clients.keys()].map(ws=>once(ws,'close'));
+    for (const ws of sockets) round ? ws.close() : ws.terminate();
+    await Promise.all(closed);
+    assert.equal(hub.clients.size,0);
+    assert.equal(hub.userSockets.size,0);
+  }
+});

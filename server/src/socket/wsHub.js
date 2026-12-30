@@ -62,6 +62,7 @@ class WsHub {
     const heartbeat = setInterval(() => {
       const now = Date.now();
       for (const [ws, connection] of this.clients) {
+        if (connection.voice && connection.voiceExpiresAt <= now) connection.voice.close(4001,'Expired');
         if (connection.expiresAt <= now) { ws.close(4001,'Expired'); continue; }
         const interval = connection.currentRoomId || connection.currentHokmRoomId ? 5000 : 30000;
         if (now - (ws.lastPingAt || 0) < interval) continue;
@@ -83,8 +84,8 @@ class WsHub {
     try {
       const {bearer,budget} = require('../middleware/policy');
       if (query.channel === 'voice') {
-        const { uid } = verifyToken(bearer(req.headers));
-        this.attachVoice(ws, String(uid), query.session, query.room);
+        const { uid, version, exp } = verifyToken(bearer(req.headers));
+        this.attachVoice(ws, String(uid), query.session, query.room, version ?? 0, exp * 1000);
         return;
       }
       const cutoff = Date.parse(process.env.LEGACY_WS_UNTIL || '');
@@ -167,6 +168,7 @@ class WsHub {
         user: safeUser,
         blocked: new Set(dbUser.blockedUsers.map(String)),
         expiresAt: decoded.exp*1000,
+        sessionVersion: dbUser.sessionVersion,
         session: query.session,
         separateVoice: query.voiceV === '1',
         appActive: query.appActive !== 'false',
@@ -311,13 +313,15 @@ class WsHub {
   }
 
   // This socket belongs to a logged-in session. It never counts as a player or keeps a seat alive.
-  attachVoice(ws, userId, session, key) {
+  attachVoice(ws, userId, session, key, version, expiresAt) {
     if (typeof session !== 'string' || session.length !== 36 || typeof key !== 'string') {
       return ws.close(4003, 'Invalid voice session');
     }
     const client = [...(this.userSockets.get(userId) || [])].map(s => this.clients.get(s))
       .find(c => c && c.session === session && this.voiceRoom(c)?.key === key);
-    if (!client) return ws.close(4003, 'Room unavailable');
+    if (!client || version !== client.sessionVersion || !Number.isFinite(expiresAt) ||
+        expiresAt <= Date.now() || client.expiresAt <= Date.now()) return ws.close(4003, 'Room unavailable');
+    client.voiceExpiresAt = Math.min(expiresAt, client.expiresAt);
     client.voice?.close();
     client.separateVoice = true;
     let frames = 0, resetAt = Date.now()+1000;
@@ -328,9 +332,12 @@ class WsHub {
       if (client.voice === ws) client.voice = null;
     });
     ws.on('message', (raw, binary) => {
-      if (client.voice !== ws || !binary || raw.length !== 400) return;
+      if (client.voice !== ws) return;
+      if (Date.now() >= client.voiceExpiresAt) return ws.close(4001,'Expired');
+      if (!binary || raw.length !== 400) return ws.close(1008,'Invalid audio frame');
       if (Date.now() >= resetAt) { frames = 0; resetAt = Date.now()+1000; }
-      if (++frames <= 100) this.relayVoice(client, raw, true);
+      if (++frames > 100) return ws.close(1008,'Audio limit');
+      this.relayVoice(client, raw, true);
     });
   }
 
@@ -349,7 +356,7 @@ class WsHub {
         const target = this.clients.get(socket);
         if (!target || target.appActive === false || this.voiceRoom(target)?.key !== room.key) continue;
         if (client.blocked?.has(id) || target.blocked?.has(client.user.id)) continue;
-        const voice = target.voiceKey === room.key ? target.voice : null;
+        const voice = target.voiceKey === room.key && target.voiceExpiresAt > now ? target.voice : null;
         if (voice?.readyState === WebSocket.OPEN && (voice.bufferedAmount || 0) < 1200) {
           if (!frame) {
             frame = Buffer.alloc(compact ? 401 : 1601);

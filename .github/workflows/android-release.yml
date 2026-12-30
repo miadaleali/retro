@@ -1,6 +1,11 @@
 name: Retro Android Release
 on:
   workflow_dispatch:
+    inputs:
+      upgrade_from_49:
+        description: Test in-place upgrade from the original signed 1.7.0 artifact
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,6 +87,9 @@ jobs:
           retention-days: 14
 
   signed-smoke:
+    permissions:
+      contents: read
+      actions: read
     needs: release
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -94,6 +102,13 @@ jobs:
           pattern: retro-release-*
           merge-multiple: true
           path: signed
+      - uses: actions/download-artifact@v4
+        if: inputs.upgrade_from_49
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51779650145
+          name: retro-release-1.7.0-49-51779650145-1
+          path: previous
       - run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -101,4 +116,4 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/ci-release-smoke.sh
+          script: bash scripts/ci-release-smoke.sh ${{ inputs.upgrade_from_49 }}
