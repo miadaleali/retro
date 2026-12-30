@@ -87,6 +87,17 @@ async function identity(app,url) {
 }
 
 async function restore(){
+  const {Alert,Device}=require('../src/notifications/alerts');
+  await Promise.all([Alert.init(),Device.init()]);
+  const people=await User.find({}).select('_id').lean();
+  await Device.insertMany(people.map(({_id})=>({recipient:_id,token:randomUUID()})));
+  const expiresAt=new Date(Date.now()+3600000);
+  for(let batch=0;batch<10;batch++){
+    await Alert.insertMany(Array.from({length:1000},(_,i)=>({
+      recipient:people[i%people.length]._id,sender:people[(i+1)%people.length]._id,
+      kind:'room_invitation',roomId:randomUUID(),title:'fixture',body:'test',expiresAt
+    })));
+  }
   const start=performance.now();
   const run=args=>execFileSync('docker',['exec',db,...args],{stdio:'ignore'});
   run(['mongodump','--db=fixture','--archive=/tmp/copy.gz','--gzip']);
@@ -105,13 +116,15 @@ async function restore(){
     assert.ok(await snapshot(source)===await snapshot(target),'restored data or index mismatch');
     count+=await target.collection(name).countDocuments();
   }
-  assert.ok(count>=66);
+  assert.equal(names.length,3);
+  assert.equal(count,10000+2*people.length);
   result.restore={collections:names.length,documents:count,elapsedMs:Math.round(performance.now()-start)};
 }
 
 async function load(hub,url){
-  const users=await User.insertMany(Array.from({length:64},(_,i)=>({email:'load'+i+'@example.invalid',
+  const users=await User.insertMany(Array.from({length:96},(_,i)=>({email:'load'+i+'@example.invalid',
     username:'load'+i,displayName:'Player '+i})));
+  const startedAt=performance.now();
   const delay=monitorEventLoopDelay({resolution:10});
   delay.enable();
   const latencies=[],audioTimes=[];
@@ -133,7 +146,7 @@ async function load(hub,url){
       latencies.push(performance.now()-started);
       return {socket,opts,session};
     }));
-    assert.equal(hub.clients.size,64);
+    assert.equal(hub.clients.size,96);
     if(round){
       const talkers=clients.slice(0,16);
       for(let i=0;i<talkers.length;i+=2){
@@ -152,7 +165,7 @@ async function load(hub,url){
           await once(c.audio,'open');
         }
       }
-      for(let tick=0;tick<400;tick++){
+      for(let tick=0;tick<2400;tick++){
         talkers.forEach((c,i)=>{
           const frame=Buffer.alloc(400);
           frame[0]=i;frame.writeUInt32BE(tick,1);frame.writeDoubleBE(performance.now(),5);
@@ -161,7 +174,7 @@ async function load(hub,url){
         await sleep(50);
       }
       await sleep(300);
-      talkers.forEach(c=>assert.equal(c.received,400));
+      talkers.forEach(c=>assert.equal(c.received,2400));
     }
     const closed=[...hub.wss.clients].map(ws=>once(ws,'close'));
     for(const c of clients)round?c.socket.close():c.socket.terminate();
@@ -170,7 +183,7 @@ async function load(hub,url){
   }
   delay.disable();
   const p95=a=>Math.ceil(a.sort((a,b)=>a-b)[Math.ceil(a.length*.95)-1]);
-  result.loopback={users:64,connections:latencies.length,voiceRooms:8,voiceFrames:audioTimes.length,
+  result.loopback={durationMs:Math.round(performance.now()-startedAt),users:96,connections:latencies.length,voiceRooms:8,voiceFrames:audioTimes.length,
     initP95ms:p95(latencies),audioP95ms:p95(audioTimes),eventLoopP95ms:Math.ceil(delay.percentile(95)/1e6),
     processPeakKiB:process.resourceUsage().maxRSS};
 }

@@ -125,7 +125,8 @@ jobs:
           trap 'docker stop "$db" >/dev/null' EXIT
           port=$(docker port "$db" 27017/tcp | cut -d: -f2)
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' -keyout mail.key -out mail.pem
-          NODE_EXTRA_CA_CERTS="$PWD/mail.pem" timeout 150 node test/readiness.cjs "$db" "$port"
+          cpu=$(awk '/^Cpus_allowed_list:/{split($2,a,/[-,]/);print a[1]}' /proc/self/status)
+          NODE_EXTRA_CA_CERTS="$PWD/mail.pem" timeout 300 taskset -c "$cpu" node --max-old-space-size=160 test/readiness.cjs "$db" "$port"
           cat readiness.json
       - uses: actions/upload-artifact@v4
         with:
