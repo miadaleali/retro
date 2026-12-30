@@ -105,3 +105,31 @@ jobs:
             app/build/reports/tests/
           if-no-files-found: ignore
           retention-days: 5
+
+  readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Isolated identity, mail, voice, load and database recovery
+        working-directory: server
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-fund --no-audit
+          db=$(docker run --rm -d -p 127.0.0.1::27017 mongo:8.0)
+          trap 'docker stop "$db" >/dev/null' EXIT
+          port=$(docker port "$db" 27017/tcp | cut -d: -f2)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' -keyout mail.key -out mail.pem
+          NODE_EXTRA_CA_CERTS="$PWD/mail.pem" timeout 150 node test/readiness.cjs "$db" "$port"
+          cat readiness.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: readiness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: server/readiness.json
+          retention-days: 7
+          if-no-files-found: error
