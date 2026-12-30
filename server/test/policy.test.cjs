@@ -28,7 +28,12 @@ test('fixed window bounds memory, isolates users and replenishes', () => {
 });
 
 test('REST input accepts scalar fields and rejects nested objects', () => {
-  const check = body => flatBody({method:'POST',body},{status:n=>({json:()=>n})},()=>200);
+  const check = body => {
+    let status;
+    const res = {status:n=>({json:()=>{ status=n; }})};
+    flatBody({method:'POST',body},res,()=>{ status=200; });
+    return status;
+  };
   assert.equal(check({displayName:'test',age:18}),200);
   assert.equal(check({email:{value:'x'}}),400);
   assert.equal(check([]),400);

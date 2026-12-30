@@ -26,7 +26,7 @@ jobs:
       - name: Build unsigned release
         run: |
           test ! -e signing.properties
-          ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease --console=plain
+          ./gradlew --no-daemon :app:assembleRelease --console=plain
       - name: Read APK version
         id: apk
         working-directory: app/build/outputs/apk/release

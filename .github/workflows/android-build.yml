@@ -32,10 +32,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: تست سرور و بازی شبکه‌ای
-        run: |
-          set -o pipefail
-          node --test server/test/*.test.cjs tools/sega/netplay.test.cjs | tee node-tests.tap
       - name: Verify server lockfile and dependency audit
         working-directory: server
         run: |
@@ -45,6 +41,11 @@ jobs:
             echo "::warning::Review npm-audit.json before any deployment"
           }
           npm sbom --sbom-format cyclonedx > ../server-sbom.json
+      - name: تست سرور و بازی شبکه‌ای
+        if: always()
+        run: |
+          set -o pipefail
+          node --test server/test/*.test.cjs tools/sega/netplay.test.cjs | tee node-tests.tap
       - uses: actions/upload-artifact@v4
         if: always()
         with:
