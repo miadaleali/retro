@@ -2267,6 +2267,10 @@ class SegaAppController(context: Context) {
                 .post(reqBody)
                 .build()
             http.newCall(req).execute().use { resp ->
+                if (path == "/auth/google" && !resp.isSuccessful) {
+                    withContext(Dispatchers.Main) { showToast(googleServerError(resp.code)) }
+                    return@withContext null
+                }
                 val str = resp.body?.string() ?: return@withContext null
                 val json = JSONObject(str)
                 if (!resp.isSuccessful) {

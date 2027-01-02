@@ -3,6 +3,16 @@ package com.shahsara.segaclub
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.Manifest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.lifecycle.lifecycleScope
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -51,17 +61,19 @@ class MainActivity : ComponentActivity() {
         const val GOOGLE_WEB_CLIENT_ID = "758013541-ampa0s7sn4gb0giabim4hi082h4aj3l3.apps.googleusercontent.com"
     }
 
+    private var choosingGoogleAccount = false
     private val googleSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        choosingGoogleAccount = false
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
         try {
             val account = task.getResult(ApiException::class.java)
             val token = account.idToken
             if (token.isNullOrBlank()) appController.showToast("تأیید هویت گوگل انجام نشد")
             else appController.loginWithGoogleNative(token)
-        } catch (_: ApiException) {
-            appController.showToast("ورود گوگل انجام نشد. دوباره تلاش کنید یا با رمز وارد شوید.")
+        } catch (error: ApiException) {
+            appController.showToast(googleDeviceError(error.statusCode))
         }
     }
 
@@ -482,9 +494,47 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startGoogleSignIn() {
+        if (choosingGoogleAccount || appController.isLoading) return
+        choosingGoogleAccount = true
+        lifecycleScope.launch {
+            var usePlayServices = false
+            try {
+                val option = GetSignInWithGoogleOption.Builder(GOOGLE_WEB_CLIENT_ID).build()
+                val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+                val credential = CredentialManager.create(this@MainActivity)
+                    .getCredential(context = this@MainActivity, request = request).credential
+                if (credential !is CustomCredential ||
+                    credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    appController.showToast("پاسخ حساب گوگل معتبر نیست (G-ID)")
+                    return@launch
+                }
+                val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                if (token.isBlank()) appController.showToast("توکن ورود گوگل دریافت نشد (G-ID)")
+                else appController.loginWithGoogleNative(token)
+            } catch (_: GetCredentialCancellationException) {
+                appController.showToast("ورود گوگل لغو شد (G-CANCEL)")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: GetCredentialException) {
+                // Older providers can still issue a Google-signed ID token.
+                usePlayServices = true
+            } catch (_: Exception) {
+                appController.showToast("پاسخ ورود گوگل قابل خواندن نیست (G-ID)")
+            } finally {
+                choosingGoogleAccount = false
+            }
+            if (usePlayServices && !isFinishing && !isDestroyed) startPlayServicesSignIn()
+        }
+    }
+
+    private fun startPlayServicesSignIn() {
+        choosingGoogleAccount = true
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail().requestIdToken(GOOGLE_WEB_CLIENT_ID).build()
         runCatching { googleSignInLauncher.launch(GoogleSignIn.getClient(this, options).signInIntent) }
-            .onFailure { appController.showToast("سرویس ورود گوگل در دسترس نیست") }
+            .onFailure {
+                choosingGoogleAccount = false
+                appController.showToast("سرویس ورود گوگل در دسترس نیست (G-PLAY)")
+            }
     }
 }
