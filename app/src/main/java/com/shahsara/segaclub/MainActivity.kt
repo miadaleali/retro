@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var choosingGoogleAccount = false
+    private var offerGoogleAlternative by androidx.compose.runtime.mutableStateOf(false)
     private val googleSignInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -71,7 +72,7 @@ class MainActivity : ComponentActivity() {
             val account = task.getResult(ApiException::class.java)
             val token = account.idToken
             if (token.isNullOrBlank()) appController.showToast("تأیید هویت گوگل انجام نشد")
-            else appController.loginWithGoogleNative(token)
+            else submitGoogleToken(token)
         } catch (error: ApiException) {
             appController.showToast(googleDeviceError(error.statusCode))
         }
@@ -184,7 +185,9 @@ class MainActivity : ComponentActivity() {
                     when (appController.currentScreen) {
                         AppScreen.AUTH -> AuthScreen(
                             controller = appController,
-                            onGoogleSignInClick = { startGoogleSignIn() }
+                            onGoogleSignInClick = { startGoogleSignIn() },
+                            offerGoogleAlternative = offerGoogleAlternative,
+                            onAlternativeGoogleClick = { startPlayServicesSignIn() }
                         )
                         AppScreen.PROFILE_ONBOARDING -> ProfileOnboardingScreen(
                             controller = appController,
@@ -493,11 +496,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun submitGoogleToken(token: String) {
+        offerGoogleAlternative = false
+        appController.loginWithGoogleNative(token)
+    }
+
     private fun startGoogleSignIn() {
         if (choosingGoogleAccount || appController.isLoading) return
         choosingGoogleAccount = true
         lifecycleScope.launch {
-            var usePlayServices = false
             try {
                 val option = GetSignInWithGoogleOption.Builder(GOOGLE_WEB_CLIENT_ID).build()
                 val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
@@ -510,24 +517,27 @@ class MainActivity : ComponentActivity() {
                 }
                 val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 if (token.isBlank()) appController.showToast("توکن ورود گوگل دریافت نشد (G-ID)")
-                else appController.loginWithGoogleNative(token)
+                else submitGoogleToken(token)
             } catch (_: GetCredentialCancellationException) {
-                appController.showToast("ورود گوگل لغو شد (G-CANCEL)")
+                // Providers may return cancellation even when the user chose an account.
+                // Never re-open a consent prompt without a new user gesture.
+                offerGoogleAlternative = true
+                appController.showToast("ورود گوگل کامل نشد (G-CANCEL)")
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: GetCredentialException) {
-                // Older providers can still issue a Google-signed ID token.
-                usePlayServices = true
+                offerGoogleAlternative = true
+                appController.showToast("روش دوم ورود گوگل را امتحان کنید (G-PROVIDER)")
             } catch (_: Exception) {
                 appController.showToast("پاسخ ورود گوگل قابل خواندن نیست (G-ID)")
             } finally {
                 choosingGoogleAccount = false
             }
-            if (usePlayServices && !isFinishing && !isDestroyed) startPlayServicesSignIn()
         }
     }
 
     private fun startPlayServicesSignIn() {
+        if (choosingGoogleAccount || appController.isLoading || isFinishing || isDestroyed) return
         choosingGoogleAccount = true
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail().requestIdToken(GOOGLE_WEB_CLIENT_ID).build()

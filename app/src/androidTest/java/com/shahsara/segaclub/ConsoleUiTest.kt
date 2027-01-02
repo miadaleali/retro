@@ -41,6 +41,23 @@ class ConsoleUiTest {
         img.recycle()
     }
 
+    @Test fun googleAlternativeRequiresAnExplicitTap() {
+        val c = ui.runOnUiThread { controller() }
+        val offer = androidx.compose.runtime.mutableStateOf(false)
+        var requests = 0
+        ui.setContent {
+            AuthScreen(c, onGoogleSignInClick = { offer.value = true },
+                offerGoogleAlternative = offer.value, onAlternativeGoogleClick = { requests++ })
+        }
+        val alternative = ui.onNodeWithText("روش دوم ورود با گوگل")
+        alternative.assertDoesNotExist()
+        ui.onNodeWithText("انتخاب حساب گوگل (ورود و ثبت‌نام آنی)").performScrollTo().performClick()
+        alternative.performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { assertTrue(requests == 0) }
+        alternative.performClick()
+        ui.runOnIdle { assertTrue(requests == 1) }
+    }
+
     @Test fun composerStaysAboveKeyboard() {
         val c = ui.runOnUiThread { controller() }
         ui.setContent { Box(Modifier.fillMaxSize().safeDrawingPadding()) { RoomLobbyScreen(c) } }

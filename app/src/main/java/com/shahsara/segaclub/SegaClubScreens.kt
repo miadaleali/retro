@@ -75,7 +75,9 @@ fun parseHexColor(hex: String, fallback: Color = SegaColors.SegaBlue): Color {
 @Composable
 fun AuthScreen(
     controller: SegaAppController,
-    onGoogleSignInClick: () -> Unit
+    onGoogleSignInClick: () -> Unit,
+    offerGoogleAlternative: Boolean,
+    onAlternativeGoogleClick: () -> Unit
 ) {
     var isRegister by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
@@ -214,6 +216,15 @@ fun AuthScreen(
                         HorizontalDivider(modifier = Modifier.weight(1f), color = SegaColors.BorderSubtle)
                     }
 
+                    if (offerGoogleAlternative) {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !controller.isLoading,
+                            onClick = onAlternativeGoogleClick
+                        ) {
+                            Text("روش دوم ورود با گوگل")
+                        }
+                    }
                     Box(Modifier.fillMaxWidth().height(48.dp)
                         .arcadeKey(Color.White, SegaColors.BorderStrong, onClick = onGoogleSignInClick)) {
                         Row(
